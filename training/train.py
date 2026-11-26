@@ -227,7 +227,7 @@ def main():
     parser.add_argument("--no-pretrained", action="store_true", help="Random initialization; no downloads")
     parser.add_argument("--smoke-test", action="store_true", help="One epoch on 2 train and 2 validation images at 320px")
     parser.add_argument("--tracking-uri", default=DEFAULT_TRACKING_URI,
-                        help="MLflow tracking URI (default: sqlite:///.../mlflow.db)")
+                        help="MLflow tracking URI (default: $MLFLOW_TRACKING_URI, else sqlite:///.../mlflow.db)")
     parser.add_argument("--experiment-name", default=DEFAULT_EXPERIMENT,
                         help="MLflow experiment name")
     parser.add_argument("--run-name", default=None,

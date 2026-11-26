@@ -2,6 +2,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -12,7 +13,8 @@ from PIL import Image
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = PROJECT_ROOT / "data/raw/DeepPCB/PCBData"
 DEFAULT_SPLIT = PROJECT_ROOT / "data/splits/deeppcb.json"
-DEFAULT_TRACKING_URI = f"sqlite:///{(PROJECT_ROOT / 'mlflow.db').as_posix()}"
+# Remote server (e.g. DagsHub) when MLFLOW_TRACKING_URI is set; local SQLite store otherwise.
+DEFAULT_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI") or f"sqlite:///{(PROJECT_ROOT / 'mlflow.db').as_posix()}"
 DEFAULT_EXPERIMENT = "DeepPCB-Defect-Detection"
 
 
@@ -225,7 +227,7 @@ def main():
     parser.add_argument("--output", type=Path,
                         default=PROJECT_ROOT / "outputs/baseline/difference-detector")
     parser.add_argument("--tracking-uri", default=DEFAULT_TRACKING_URI,
-                        help="MLflow tracking URI (default: sqlite:///.../mlflow.db)")
+                        help="MLflow tracking URI (default: $MLFLOW_TRACKING_URI, else sqlite:///.../mlflow.db)")
     parser.add_argument("--experiment-name", default=DEFAULT_EXPERIMENT,
                         help="MLflow experiment name")
     parser.add_argument("--run-name", default="baseline-aligned-absdiff",

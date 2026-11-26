@@ -1,2 +1,6 @@
 [core]
     site_cache_dir = .dvc/tmp/site_cache
+    remote = dagshub
+['remote "dagshub"']
+    url = s3://dvc
+    endpointurl = https://dagshub.com/Hafiz-Fast/MICRO.s3
