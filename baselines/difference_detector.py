@@ -271,7 +271,7 @@ def main():
     source = root / "trainval.txt"
     if not source.is_file():
         raise FileNotFoundError(f"Missing split file: {source}")
-    actual_hash = sha256(source)
+    actual_hash = hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).hexdigest()  # line-ending independent
     if actual_hash != manifest["source_sha256"]:
         raise ValueError("The raw split file changed since this split was created")
     if set(manifest["train_indices"]) & set(manifest["val_indices"]):
