@@ -1,0 +1,311 @@
+"""MICRO FastAPI service: one backend and one web UI for all four modules.
+
+    uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+Module 1  POST /api/detect                       PCB defect detection (Faster R-CNN)
+Module 2  GET  /api/designs/{id}/circuit         BOM + KiCad netlist circuit map
+Module 3  POST /api/designs/{id}/recommendations MOSFET replacement filtering
+Module 4  POST /api/designs/{id}/ranking         supplier cost/performance ranking
+
+Design "default" is the board in data/inputs; POST /api/designs uploads another
+BOM + netlist pair and returns its id. The UI is served from app/static at "/".
+"""
+
+import hashlib
+import os
+import re
+import shutil
+import tempfile
+import threading
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.inference import Detector, DetectorUnavailable
+from components.circuit_map import (
+    DEFAULT_BOM_PATH,
+    DEFAULT_NETLIST_PATH,
+    build_circuit_map,
+    derive_component_operating_point,
+)
+from preprocessing.dataset import DEFAULT_DATA_ROOT, PROJECT_ROOT
+from ranking.cost_performance import rank_eligible_candidates
+from recommendations.recommender import recommend_replacements
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+DESIGN_DIR = Path(os.environ.get("DESIGN_STORAGE", Path(tempfile.gettempdir()) / "micro_designs"))
+SAMPLE_ROOT = Path(os.environ.get("SAMPLE_ROOT", DEFAULT_DATA_ROOT))
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
+MAX_DESIGN_FILE_BYTES = 2 * 1024 * 1024
+DESIGN_ID = re.compile(r"^(default|[0-9a-f]{16})$")
+
+detector = Detector()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    # Load (or first download) the weights in the background so the server answers immediately.
+    if os.environ.get("PRELOAD_DETECTOR", "1") == "1":
+        threading.Thread(target=_prepare_detector, daemon=True).start()
+    yield
+
+
+def _prepare_detector():
+    version = os.environ.get("DETECTOR_MODEL_VERSION")
+    if not detector.available and version and os.environ.get("MLFLOW_TRACKING_URI"):
+        from app.export_model import DEFAULT_MODEL_NAME, export
+
+        try:
+            export(DEFAULT_MODEL_NAME, version, detector.weights_path)
+        except Exception as error:  # keep serving Modules 2-4 even if the registry is unreachable
+            print(f"Could not download detector v{version}: {error}", flush=True)
+            return
+    if detector.available:
+        detector.load()
+
+
+app = FastAPI(
+    title="MICRO PCB Inspection & Component Sourcing API",
+    version="1.0.0",
+    description=__doc__,
+    lifespan=lifespan,
+)
+
+
+# ---------------------------------------------------------------- helpers
+
+def _public(value):
+    """Drop server file-system paths from reports before returning them."""
+    if isinstance(value, dict):
+        return {k: _public(v) for k, v in value.items() if not k.endswith("_path")}
+    if isinstance(value, list):
+        return [_public(v) for v in value]
+    return value
+
+
+def _design_files(design_id):
+    if not DESIGN_ID.match(design_id):
+        raise HTTPException(404, f"Unknown design '{design_id}'")
+    if design_id == "default":
+        return DEFAULT_BOM_PATH, DEFAULT_NETLIST_PATH
+    folder = DESIGN_DIR / design_id
+    bom, netlist = folder / "bom.csv", folder / "board.net"
+    if not (bom.is_file() and netlist.is_file()):
+        raise HTTPException(404, f"Unknown design '{design_id}'. Upload it again.")
+    return bom, netlist
+
+
+@lru_cache(maxsize=32)
+def _circuit_map(design_id):
+    bom, netlist = _design_files(design_id)
+    return build_circuit_map(bom, netlist)
+
+
+def _report_errors(call, *args, **kwargs):
+    try:
+        return call(*args, **kwargs)
+    except (ValueError, KeyError, FileNotFoundError) as error:
+        raise HTTPException(422, str(error).strip("'\"")) from error
+
+
+async def _read_limited(upload, limit, label):
+    data = await upload.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, f"{label} is larger than {limit // (1024 * 1024)} MB")
+    if not data:
+        raise HTTPException(422, f"{label} is empty")
+    return data
+
+
+# ---------------------------------------------------------------- service
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "detector_weights_present": detector.available}
+
+
+@app.get("/api/model")
+def model_info():
+    try:
+        return detector.info()
+    except DetectorUnavailable as error:
+        raise HTTPException(503, str(error)) from error
+
+
+# ---------------------------------------------------------------- Module 1
+
+@app.post("/api/detect")
+async def detect(image: UploadFile = File(...),
+                 score_threshold: float = Form(0.5, ge=0.0, le=1.0)):
+    data = await _read_limited(image, MAX_IMAGE_BYTES, "Image")
+    try:
+        result = await run_in_threadpool(detector.predict, data, score_threshold)
+    except DetectorUnavailable as error:
+        raise HTTPException(503, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    result["filename"] = image.filename
+    return result
+
+
+@lru_cache(maxsize=1)
+def _samples():
+    split = SAMPLE_ROOT / "test.txt"
+    if not split.is_file():
+        return []
+    samples = []
+    for line in split.read_text().splitlines():
+        fields = line.split()
+        if len(fields) != 2:
+            continue
+        base = Path(fields[0])
+        image = SAMPLE_ROOT / base.with_name(f"{base.stem}_test.jpg")
+        label = SAMPLE_ROOT / fields[1]
+        if image.is_file() and label.is_file():
+            samples.append((image, label))
+    return samples
+
+
+@app.get("/api/samples")
+def list_samples(limit: int = 24, offset: int = 0):
+    samples = _samples()
+    page = samples[offset:offset + max(1, min(limit, 100))]
+    return {
+        "total": len(samples),
+        "samples": [{"index": offset + i, "name": image.name} for i, (image, _) in enumerate(page)],
+    }
+
+
+def _sample(index):
+    samples = _samples()
+    if not 0 <= index < len(samples):
+        raise HTTPException(404, "Sample not found")
+    return samples[index]
+
+
+@app.get("/api/samples/{index}/image")
+def sample_image(index: int):
+    return FileResponse(_sample(index)[0], media_type="image/jpeg")
+
+
+@app.get("/api/samples/{index}/ground-truth")
+def sample_ground_truth(index: int):
+    from preprocessing.dataset import CLASS_NAMES
+
+    image, label = _sample(index)
+    boxes = []
+    for line in label.read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 5:
+            x1, y1, x2, y2, class_id = map(int, parts)
+            boxes.append({"box": [x1, y1, x2, y2], "class_id": class_id,
+                          "class_name": CLASS_NAMES.get(class_id, str(class_id))})
+    return {"name": image.name, "detections": boxes}
+
+
+# ---------------------------------------------------------------- Module 2
+
+@app.post("/api/designs")
+async def upload_design(bom: UploadFile = File(...), netlist: UploadFile = File(...)):
+    bom_bytes = await _read_limited(bom, MAX_DESIGN_FILE_BYTES, "BOM")
+    net_bytes = await _read_limited(netlist, MAX_DESIGN_FILE_BYTES, "Netlist")
+    design_id = hashlib.sha256(bom_bytes + b"\0" + net_bytes).hexdigest()[:16]
+    folder = DESIGN_DIR / design_id
+    DESIGN_DIR.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="upload-", dir=DESIGN_DIR))
+    try:
+        (staging / "bom.csv").write_bytes(bom_bytes)
+        (staging / "board.net").write_bytes(net_bytes)
+        # Parse before keeping the files, so only valid designs are stored.
+        _report_errors(build_circuit_map, staging / "bom.csv", staging / "board.net")
+        if not folder.exists():
+            staging.replace(folder)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    _circuit_map.cache_clear()
+    return {"design_id": design_id, **_circuit_summary(design_id)}
+
+
+def _circuit_summary(design_id):
+    circuit = _report_errors(_circuit_map, design_id)
+    return {
+        "design": circuit["design"],
+        "validation": circuit["validation"],
+        "category_summary": circuit["category_summary"],
+        "mosfet_references": [c["reference"] for c in circuit["components"]
+                              if c["reference"].upper().startswith("Q")],
+    }
+
+
+@app.get("/api/designs/{design_id}/circuit")
+def circuit(design_id: str):
+    circuit_map = _report_errors(_circuit_map, design_id)
+    return _public({"design_id": design_id, **_circuit_summary(design_id),
+                    "components": circuit_map["components"], "nets": circuit_map["nets"]})
+
+
+@app.get("/api/designs/{design_id}/components/{reference}/operating-point")
+def operating_point(design_id: str, reference: str):
+    return _report_errors(derive_component_operating_point, reference, _circuit_map(design_id))
+
+
+# ---------------------------------------------------------------- Modules 3 & 4
+
+class Requirements(BaseModel):
+    reference: str = Field("Q1", max_length=16, examples=["Q1"])
+    min_vds_v: Optional[float] = Field(None, gt=0, description="Leave empty to derive from the netlist")
+    min_id_a: Optional[float] = Field(None, gt=0)
+    max_vgs_th_v: Optional[float] = Field(None, gt=0)
+    max_rds_on_ohm: Optional[float] = Field(None, gt=0)
+    min_pd_w: Optional[float] = Field(None, gt=0)
+    strict_missing_specs: bool = False
+
+    def recommender_kwargs(self):
+        return self.model_dump(exclude={"reference", "quantity", "currency",
+                                        "weight_cost", "weight_performance", "weight_stock"})
+
+
+class RankingRequest(Requirements):
+    quantity: int = Field(100, ge=1, le=1_000_000)
+    currency: Literal["USD", "EUR", "GBP"] = "USD"
+    weight_cost: float = Field(0.45, ge=0)
+    weight_performance: float = Field(0.35, ge=0)
+    weight_stock: float = Field(0.20, ge=0)
+
+
+@app.post("/api/designs/{design_id}/recommendations")
+def recommendations(design_id: str, request: Requirements):
+    report = _report_errors(recommend_replacements, reference=request.reference,
+                            circuit_map=_report_errors(_circuit_map, design_id),
+                            **request.recommender_kwargs())
+    return _public(report)
+
+
+@app.post("/api/designs/{design_id}/ranking")
+def ranking(design_id: str, request: RankingRequest):
+    report = _report_errors(
+        recommend_replacements, reference=request.reference,
+        circuit_map=_report_errors(_circuit_map, design_id), **request.recommender_kwargs())
+    ranked = _report_errors(
+        rank_eligible_candidates, reference=request.reference, quantity=request.quantity,
+        currency=request.currency, weight_cost=request.weight_cost,
+        weight_performance=request.weight_performance, weight_stock=request.weight_stock,
+        recommendations_report=report)
+    return _public(ranked)
+
+
+# ---------------------------------------------------------------- UI
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

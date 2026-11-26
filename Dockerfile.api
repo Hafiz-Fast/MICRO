@@ -1,0 +1,24 @@
+# Web service image: FastAPI backend + UI for all four modules.
+#   docker build -f Dockerfile.api -t micro-api .
+#   docker run -p 8000:8000 micro-api            -> http://localhost:8000
+#
+# Detector weights: run `python -m app.export_model --version 4` before building
+# to bake models/serving/detector.pt into the image, or leave it out and pass
+# MLFLOW_TRACKING_URI, MLFLOW_TRACKING_USERNAME, MLFLOW_TRACKING_PASSWORD and
+# DETECTOR_MODEL_VERSION=4 at run time to download it from DagsHub on startup.
+FROM python:3.11-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PORT=8000
+
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+COPY requirements-api.txt .
+RUN pip install -r requirements-api.txt
+
+COPY . .
+RUN useradd --create-home appuser && chown -R appuser /app
+USER appuser
+
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
+  CMD python -c "import urllib.request,os; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/api/health')"
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]

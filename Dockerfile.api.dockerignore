@@ -1,0 +1,23 @@
+# Used instead of .dockerignore when building Dockerfile.api (BuildKit).
+# Same as .dockerignore, except the exported serving weights are kept.
+.git
+.gitignore
+.dvc/tmp
+.dvc/cache
+data/raw/DeepPCB/.git
+mlruns
+mlartifacts
+mlflow.db
+outputs
+checkpoints
+notebooks
+__pycache__
+*.pyc
+*.pyo
+*.pt
+*.pth
+!models/serving/detector.pt
+.venv
+.venv-gpu
+venv
+env

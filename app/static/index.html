@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MICRO · PCB Inspection & Component Sourcing</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">◧</span>
+    <div>
+      <h1>MICRO</h1>
+      <p>PCB defect inspection &amp; component sourcing</p>
+    </div>
+  </div>
+  <div id="model-badge" class="badge muted">Loading model…</div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button role="tab" class="tab active" data-tab="detect"><b>1</b> Defect inspection</button>
+  <button role="tab" class="tab" data-tab="circuit"><b>2</b> Circuit map</button>
+  <button role="tab" class="tab" data-tab="recommend"><b>3</b> Replacements</button>
+  <button role="tab" class="tab" data-tab="rank"><b>4</b> Supplier ranking</button>
+  <a class="tab docs" href="/docs" target="_blank" rel="noopener">API docs ↗</a>
+</nav>
+
+<main>
+  <!-- ============================== Module 1 -->
+  <section id="tab-detect" class="panel active">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Input image</h2>
+        <label id="dropzone" class="dropzone">
+          <input id="image-input" type="file" accept="image/*" hidden>
+          <span><strong>Drop a bare-board PCB image</strong> or click to choose a file</span>
+        </label>
+        <div class="row">
+          <h3>Or pick a DeepPCB test sample</h3>
+          <button id="more-samples" class="link">More samples</button>
+        </div>
+        <div id="samples" class="samples"></div>
+        <p id="samples-empty" class="muted small" hidden>The DeepPCB dataset isn't on this server, so no samples are available. Upload an image instead.</p>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <h2>Detections</h2>
+          <span id="detect-meta" class="muted small"></span>
+        </div>
+        <div class="controls">
+          <label>Confidence threshold <output id="threshold-value">0.50</output>
+            <input id="threshold" type="range" min="0.05" max="0.95" step="0.05" value="0.5">
+          </label>
+          <label class="check"><input id="show-gt" type="checkbox" disabled> Show ground truth</label>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="canvas" width="640" height="640"></canvas>
+          <div id="canvas-empty" class="canvas-empty">No image yet</div>
+          <div id="canvas-busy" class="canvas-busy" hidden><span class="spinner"></span> Running detector…</div>
+        </div>
+        <div id="legend" class="legend"></div>
+        <div id="detect-summary" class="chips"></div>
+        <table class="table compact" id="detect-table" hidden>
+          <thead><tr><th>#</th><th>Class</th><th>Confidence</th><th>Box (x1, y1, x2, y2)</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== Module 2 -->
+  <section id="tab-circuit" class="panel">
+    <div class="card">
+      <div class="row wrap">
+        <div>
+          <h2>Board design</h2>
+          <p class="muted small">Modules 2–4 run on the active design. The default is the board in <code>data/inputs</code>.</p>
+        </div>
+        <form id="design-form" class="upload-form">
+          <label>BOM (.csv) <input name="bom" type="file" accept=".csv" required></label>
+          <label>KiCad netlist (.net) <input name="netlist" type="file" accept=".net" required></label>
+          <button class="btn" type="submit">Upload design</button>
+          <button class="btn ghost" type="button" id="use-default">Use default board</button>
+        </form>
+      </div>
+      <div id="design-active" class="muted small"></div>
+    </div>
+    <div id="circuit-out"></div>
+  </section>
+
+  <!-- ============================== Module 3 -->
+  <section id="tab-recommend" class="panel">
+    <div class="card">
+      <h2>Replacement requirements</h2>
+      <p class="muted small">Leave a limit empty to derive it from the netlist's power rails and connected resistors.</p>
+      <form id="recommend-form" class="form-grid">
+        <label>Component <select name="reference" class="ref-select"></select></label>
+        <label>Min V<sub>DS</sub> (V) <input name="min_vds_v" type="number" step="any" min="0" placeholder="derived"></label>
+        <label>Min I<sub>D</sub> (A) <input name="min_id_a" type="number" step="any" min="0" placeholder="derived"></label>
+        <label>Max V<sub>GS(th)</sub> (V) <input name="max_vgs_th_v" type="number" step="any" min="0" placeholder="derived"></label>
+        <label>Max R<sub>DS(on)</sub> (Ω) <input name="max_rds_on_ohm" type="number" step="any" min="0" placeholder="derived"></label>
+        <label>Min P<sub>D</sub> (W) <input name="min_pd_w" type="number" step="any" min="0" placeholder="derived"></label>
+        <label class="check"><input name="strict_missing_specs" type="checkbox"> Reject parts with missing specs</label>
+        <button class="btn" type="submit">Find replacements</button>
+      </form>
+    </div>
+    <div id="recommend-out"></div>
+  </section>
+
+  <!-- ============================== Module 4 -->
+  <section id="tab-rank" class="panel">
+    <div class="card">
+      <h2>Purchasing conditions</h2>
+      <form id="rank-form" class="form-grid">
+        <label>Component <select name="reference" class="ref-select"></select></label>
+        <label>Quantity <input name="quantity" type="number" min="1" value="100" required></label>
+        <label>Currency
+          <select name="currency"><option>USD</option><option>EUR</option><option>GBP</option></select>
+        </label>
+        <label>Cost weight <output>0.45</output><input name="weight_cost" type="range" min="0" max="1" step="0.05" value="0.45"></label>
+        <label>Performance weight <output>0.35</output><input name="weight_performance" type="range" min="0" max="1" step="0.05" value="0.35"></label>
+        <label>Stock weight <output>0.20</output><input name="weight_stock" type="range" min="0" max="1" step="0.05" value="0.2"></label>
+        <button class="btn" type="submit">Rank suppliers</button>
+      </form>
+    </div>
+    <div id="rank-out"></div>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
