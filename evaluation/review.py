@@ -116,7 +116,8 @@ def review_checkpoint(run_dir, confidence=0.5):
         raise ValueError("Dataset sample order changed since training")
     if set(manifest["train_indices"]) & set(manifest["val_indices"]):
         raise ValueError("Training and validation indices overlap")
-    model = build_detector(pretrained=False, image_size=config["image_size"])
+    model = build_detector(pretrained=False, image_size=config["image_size"],
+                           arch=config.get("arch", "mobilenet_320"))
     model.load_state_dict(checkpoint["model"])
     model.eval()
     predictions, targets = [], []

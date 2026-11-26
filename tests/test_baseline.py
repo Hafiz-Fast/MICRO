@@ -38,11 +38,34 @@ class BaselineTests(unittest.TestCase):
                 min_area=20,
                 kernel_size=3,
                 blur_size=5,
+                dilate_size=0,
+                box_padding=0,
             )
             self.assertEqual(len(result["boxes"]), 1)
             box = result["boxes"][0]
             self.assertGreaterEqual(box[0], 8)
             self.assertLessEqual(box[2], 21)
+
+    def test_dilation_merges_fragments_of_one_defect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            reference = np.full((80, 80, 3), 255, dtype=np.uint8)
+            defective = reference.copy()
+            defective[30:40, 20:30] = 0  # two fragments 6 px apart
+            defective[30:40, 36:46] = 0
+            reference_path = directory / "sample_temp.png"
+            defective_path = directory / "sample_test.png"
+            Image.fromarray(reference).save(reference_path)
+            Image.fromarray(defective).save(defective_path)
+
+            split = detect_defects(defective_path, reference_path, min_area=20,
+                                   dilate_size=0, box_padding=0)
+            merged = detect_defects(defective_path, reference_path, min_area=20)
+            self.assertEqual(len(split["boxes"]), 2)
+            self.assertEqual(len(merged["boxes"]), 1)
+            x1, _, x2, _ = merged["boxes"][0]
+            self.assertLessEqual(x1, 20)
+            self.assertGreaterEqual(x2, 46)
 
     def test_class_agnostic_matching(self):
         predictions = [{

@@ -42,8 +42,8 @@ stages:
     deps:
     - path: baselines/difference_detector.py
       hash: md5
-      md5: 63327e2105245275564191bae12f051c
-      size: 14732
+      md5: 87159e26a8fdcef42e656582f58e1cfe
+      size: 16572
     - path: data/raw/DeepPCB
       hash: md5
       md5: 0dd139bb5d2de9fa5a02a04eab302924.dir
@@ -56,20 +56,20 @@ stages:
     outs:
     - path: outputs/baseline/difference-detector/config.json
       hash: md5
-      md5: 7c6cbb9181f02b0336143328f4d7ed2a
-      size: 566
+      md5: 0cf461a9a7145b33f46cf1b5aa6e5a5b
+      size: 611
     - path: outputs/baseline/difference-detector/metrics.json
       hash: md5
-      md5: 424303e5fe9d425de8a51f953c320a97
-      size: 12884
+      md5: 5a2a5f5ab17653cf36ef13b142801188
+      size: 12623
     - path: outputs/baseline/difference-detector/per_image.csv
       hash: md5
-      md5: 6cda32b134ae8a2330274140e6abdc9f
-      size: 9512
+      md5: 967519a6fa3c770767a41894f512ced4
+      size: 9260
     - path: outputs/baseline/difference-detector/predictions.json
       hash: md5
-      md5: 6dae13a2b684c8ff148b9a7209d84f9a
-      size: 1764630
+      md5: 28d493b4a7e12574f83abbce6a98f22e
+      size: 356124
   train:
     cmd: python -m training.train --root data/raw/DeepPCB/PCBData --split-file 
       data/splits/deeppcb.json --output outputs/training/dvc-run --smoke-test 
@@ -86,33 +86,33 @@ stages:
       size: 53390
     - path: evaluation/metrics.py
       hash: md5
-      md5: fa27a91db05249fd0565a10b37dc7526
-      size: 3119
+      md5: 17256a6ddc29b8209e87bdb24af4a9c5
+      size: 6368
     - path: models/detector.py
       hash: md5
-      md5: 21587af5c86d369504f5f5b67f7dc52b
-      size: 914
+      md5: cc0dd21e02fa72065dfd7748290179b2
+      size: 1961
     - path: models/ml_extensions.py
       hash: md5
       md5: 04ea65d61dc0072325109e15365a8f30
       size: 13789
     - path: training/train.py
       hash: md5
-      md5: c5649bb2729da1cb60409634bd0bca63
-      size: 24009
+      md5: 294dffc1da4ad8729485995fd72a3a12
+      size: 21910
     outs:
     - path: outputs/training/dvc-run/config.json
       hash: md5
-      md5: 5a0b21c9ba5b6da8d64bbe23b9f280bd
-      size: 854
+      md5: 98bade2e15059e258185e1b791311817
+      size: 1108
     - path: outputs/training/dvc-run/metrics.jsonl
       hash: md5
-      md5: 6b1a54bf82bdfe3cb20a49d3e6236bd8
-      size: 510
+      md5: bdc84c0edac795a639fdb6321e054aa3
+      size: 1273
     - path: outputs/training/dvc-run/summary_metrics.json
       hash: md5
-      md5: f9b30bb3516550ae1b1c1299a5036084
-      size: 143
+      md5: 27a1416199ae7a17805f5f2818ecfdd9
+      size: 310
   export_mlflow:
     cmd: python -m evaluation.export_mlflow --output-dir outputs/mlflow_report
     deps:
@@ -122,21 +122,21 @@ stages:
       size: 4742
     - path: outputs/baseline/difference-detector/metrics.json
       hash: md5
-      md5: 424303e5fe9d425de8a51f953c320a97
-      size: 12884
+      md5: 5a2a5f5ab17653cf36ef13b142801188
+      size: 12623
     - path: outputs/training/dvc-run/summary_metrics.json
       hash: md5
-      md5: f9b30bb3516550ae1b1c1299a5036084
-      size: 143
+      md5: 27a1416199ae7a17805f5f2818ecfdd9
+      size: 310
     outs:
     - path: outputs/mlflow_report/mlflow_runs_and_registry.json
       hash: md5
-      md5: 681c9df34649f43ca6665c8d4328e4de
-      size: 5022
+      md5: 3668b26ef7763a8164e1733d7a4e4820
+      size: 9823
     - path: outputs/mlflow_report/mlflow_runs_and_registry.md
       hash: md5
-      md5: 2e13b7838ea46da882e0e03cfb6eef1b
-      size: 1361
+      md5: a8fd9c689dbba1d797e41c488d8cee10
+      size: 2842
   image_to_circuit:
     cmd: python -m components.image_to_circuit --raw-root 
       data/raw/DeepPCB/PCBData --sample-index 0 --output-dir 
@@ -256,8 +256,8 @@ stages:
     deps:
     - path: evaluation/comparison_engine.py
       hash: md5
-      md5: b6a9a2005a46fecec87b4b4b1e532c9d
-      size: 29206
+      md5: f822dca047010fd4f75c4acaefb1fa33
+      size: 29079
     - path: outputs/ranking/ranking_q1_qty100_usd.json
       hash: md5
       md5: ed752f8d415294e6a8d266199eb77094
@@ -265,9 +265,9 @@ stages:
     outs:
     - path: outputs/comparison/before_after_comparison.json
       hash: md5
-      md5: b1fec048085f8df9772049c0fc48a55c
+      md5: af825da0e3cb78e214c0ad4d31e21a93
       size: 17290
     - path: outputs/comparison/before_after_comparison.png
       hash: md5
-      md5: e47c2ef585fb526b02defbcf5e57f83b
-      size: 380973
+      md5: 72bd3a816db4da7f2182c946e5516c92
+      size: 377693

@@ -53,6 +53,47 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(detection_metrics([empty], [self.target([], [])])["map50"], 0.0)
 
 
+    def test_precision_recall_f1_at_threshold(self):
+        target = self.target([[0, 0, 10, 10], [20, 20, 30, 30], [40, 40, 50, 50]], [1, 1, 1])
+        pred = self.prediction([[0, 0, 10, 10], [20, 20, 30, 30], [60, 60, 70, 70]],
+                               [1, 1, 1], [0.9, 0.3, 0.8])
+        metrics = detection_metrics([pred], [target], score_threshold=0.5)
+        # At 0.5: one hit, one false box, two missed ground truths.
+        self.assertEqual((metrics["tp"], metrics["fp"], metrics["fn"]), (1, 1, 2))
+        self.assertAlmostEqual(metrics["precision"], 0.5)
+        self.assertAlmostEqual(metrics["recall"], 1 / 3)
+        self.assertAlmostEqual(metrics["f1"], 0.4)
+        self.assertEqual(metrics["per_class"]["Open"]["tp"], 1)
+        # Lowering the threshold to keep the 0.3 hit gives the best F1 (2/3 precision and recall).
+        self.assertAlmostEqual(metrics["best_f1"], 2 / 3)
+        self.assertLessEqual(metrics["best_f1_threshold"], 0.3)
+
+    def test_map50_95_rewards_tight_boxes(self):
+        target = self.target([[0, 0, 100, 100]], [1])
+        exact = detection_metrics([self.prediction([[0, 0, 100, 100]], [1], [0.9])], [target])
+        self.assertAlmostEqual(exact["map50_95"], 1.0)
+        loose = detection_metrics([self.prediction([[0, 0, 100, 140]], [1], [0.9])], [target])
+        self.assertEqual(loose["map50"], 1.0)  # IoU 0.71 passes 0.5 ...
+        self.assertAlmostEqual(loose["map50_95"], 0.5)  # ... but fails 0.75 and above
+
+
+class AugmentationTests(unittest.TestCase):
+    def check_box_follows_pixels(self, transform):
+        image = torch.zeros(3, 8, 8)
+        image[:, 1:3, 4:7] = 1.0  # rows y=1..2, columns x=4..6 -> box [4, 1, 7, 3]
+        boxes = torch.tensor([[4.0, 1.0, 7.0, 3.0]])
+        new_image, new_boxes = transform(image, boxes)
+        ys, xs = torch.where(new_image[0] > 0)
+        expected = [float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)]
+        self.assertEqual(new_boxes[0].tolist(), expected)
+
+    def test_flips_and_rotation_keep_boxes_on_the_defect(self):
+        from preprocessing.augment import hflip, rot90, vflip
+        for transform in (hflip, vflip, rot90):
+            with self.subTest(transform=transform.__name__):
+                self.check_box_follows_pixels(transform)
+
+
 class DetectorTests(unittest.TestCase):
     def test_custom_classes_and_image_size_without_download(self):
         model = build_detector(pretrained=False, image_size=320)
