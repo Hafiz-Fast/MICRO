@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MICRO · PCB Inspection & Component Sourcing</title>
+  <title>MICRO · Circuit Board Check</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -12,120 +12,75 @@
     <span class="logo" aria-hidden="true">◧</span>
     <div>
       <h1>MICRO</h1>
-      <p>PCB defect inspection &amp; component sourcing</p>
+      <p>Circuit board check: find faults, then find and buy the parts</p>
     </div>
   </div>
-  <div id="model-badge" class="badge muted">Loading model…</div>
+  <div class="top-actions">
+    <button id="restart" class="btn ghost" type="button" hidden>Check another board</button>
+    <a class="link" href="/docs" target="_blank" rel="noopener">For developers: API ↗</a>
+  </div>
 </header>
 
-<nav class="tabs" role="tablist">
-  <button role="tab" class="tab active" data-tab="detect"><b>1</b> Defect inspection</button>
-  <button role="tab" class="tab" data-tab="circuit"><b>2</b> Circuit map</button>
-  <button role="tab" class="tab" data-tab="recommend"><b>3</b> Replacements</button>
-  <button role="tab" class="tab" data-tab="rank"><b>4</b> Supplier ranking</button>
-  <a class="tab docs" href="/docs" target="_blank" rel="noopener">API docs ↗</a>
-</nav>
+<nav id="stepper" class="stepper" aria-label="Progress" hidden></nav>
 
 <main>
-  <!-- ============================== Module 1 -->
-  <section id="tab-detect" class="panel active">
-    <div class="grid-2">
-      <div class="card">
-        <h2>Input image</h2>
-        <label id="dropzone" class="dropzone">
-          <input id="image-input" type="file" accept="image/*" hidden>
-          <span><strong>Drop a bare-board PCB image</strong> or click to choose a file</span>
-        </label>
+  <!-- ============================== Start: the only input -->
+  <section id="screen-start" class="screen active">
+    <div class="hero">
+      <h2>Is your circuit board OK?</h2>
+      <p>Upload a photo of a <b>bare circuit board</b> (one without parts soldered on yet).
+        We'll check it for manufacturing faults, work out what parts it needs, find modern replacement parts
+        and tell you where to buy them. You don't need to know anything about electronics.</p>
+    </div>
+
+    <div class="how">
+      <div><b>1</b><span><strong>Find faults</strong>We look for broken or touching copper tracks.</span></div>
+      <div><b>2</b><span><strong>Read the circuit</strong>We work out which parts the board is wired for.</span></div>
+      <div><b>3</b><span><strong>Choose parts</strong>We pick modern parts that fit and work safely.</span></div>
+      <div><b>4</b><span><strong>Where to buy</strong>We compare suppliers on price, stock and delivery.</span></div>
+    </div>
+
+    <div class="card">
+      <label id="dropzone" class="dropzone">
+        <input id="image-input" type="file" accept="image/*" hidden>
+        <span class="drop-icon" aria-hidden="true">⬆</span>
+        <span><strong>Click to choose a photo</strong> or drag it here</span>
+        <span class="muted small">JPG or PNG, up to 15 MB</span>
+      </label>
+
+      <div id="examples-block">
         <div class="row">
-          <h3>Or pick a DeepPCB test sample</h3>
-          <button id="more-samples" class="link">More samples</button>
+          <h3>No photo? Try one of our example boards</h3>
+          <button id="more-samples" class="link" type="button">Show other examples</button>
         </div>
         <div id="samples" class="samples"></div>
-        <p id="samples-empty" class="muted small" hidden>The DeepPCB dataset isn't on this server, so no samples are available. Upload an image instead.</p>
-      </div>
-
-      <div class="card">
-        <div class="row">
-          <h2>Detections</h2>
-          <span id="detect-meta" class="muted small"></span>
-        </div>
-        <div class="controls">
-          <label>Confidence threshold <output id="threshold-value">0.50</output>
-            <input id="threshold" type="range" min="0.05" max="0.95" step="0.05" value="0.5">
-          </label>
-          <label class="check"><input id="show-gt" type="checkbox" disabled> Show ground truth</label>
-        </div>
-        <div class="canvas-wrap">
-          <canvas id="canvas" width="640" height="640"></canvas>
-          <div id="canvas-empty" class="canvas-empty">No image yet</div>
-          <div id="canvas-busy" class="canvas-busy" hidden><span class="spinner"></span> Running detector…</div>
-        </div>
-        <div id="legend" class="legend"></div>
-        <div id="detect-summary" class="chips"></div>
-        <table class="table compact" id="detect-table" hidden>
-          <thead><tr><th>#</th><th>Class</th><th>Confidence</th><th>Box (x1, y1, x2, y2)</th></tr></thead>
-          <tbody></tbody>
-        </table>
       </div>
     </div>
   </section>
 
-  <!-- ============================== Module 2 -->
-  <section id="tab-circuit" class="panel">
-    <div class="card">
-      <div class="row wrap">
-        <div>
-          <h2>Board design</h2>
-          <p class="muted small">Modules 2–4 run on the active design. The default is the board in <code>data/inputs</code>.</p>
-        </div>
-        <form id="design-form" class="upload-form">
-          <label>BOM (.csv) <input name="bom" type="file" accept=".csv" required></label>
-          <label>KiCad netlist (.net) <input name="netlist" type="file" accept=".net" required></label>
-          <button class="btn" type="submit">Upload design</button>
-          <button class="btn ghost" type="button" id="use-default">Use default board</button>
-        </form>
-      </div>
-      <div id="design-active" class="muted small"></div>
+  <!-- ============================== Working -->
+  <section id="screen-loading" class="screen">
+    <div class="card loading">
+      <span class="spinner big"></span>
+      <h2>Checking your board…</h2>
+      <p class="muted">This usually takes 10–20 seconds. We're doing all four steps for you:</p>
+      <ol class="loading-steps">
+        <li>Looking for faults in the copper tracks</li>
+        <li>Working out the circuit from the copper pattern</li>
+        <li>Searching for replacement parts that fit</li>
+        <li>Comparing supplier prices, stock and delivery</li>
+      </ol>
     </div>
-    <div id="circuit-out"></div>
   </section>
 
-  <!-- ============================== Module 3 -->
-  <section id="tab-recommend" class="panel">
-    <div class="card">
-      <h2>Replacement requirements</h2>
-      <p class="muted small">Leave a limit empty to derive it from the netlist's power rails and connected resistors.</p>
-      <form id="recommend-form" class="form-grid">
-        <label>Component <select name="reference" class="ref-select"></select></label>
-        <label>Min V<sub>DS</sub> (V) <input name="min_vds_v" type="number" step="any" min="0" placeholder="derived"></label>
-        <label>Min I<sub>D</sub> (A) <input name="min_id_a" type="number" step="any" min="0" placeholder="derived"></label>
-        <label>Max V<sub>GS(th)</sub> (V) <input name="max_vgs_th_v" type="number" step="any" min="0" placeholder="derived"></label>
-        <label>Max R<sub>DS(on)</sub> (Ω) <input name="max_rds_on_ohm" type="number" step="any" min="0" placeholder="derived"></label>
-        <label>Min P<sub>D</sub> (W) <input name="min_pd_w" type="number" step="any" min="0" placeholder="derived"></label>
-        <label class="check"><input name="strict_missing_specs" type="checkbox"> Reject parts with missing specs</label>
-        <button class="btn" type="submit">Find replacements</button>
-      </form>
+  <!-- ============================== Results, one step at a time -->
+  <section id="screen-result" class="screen">
+    <div id="step-body"></div>
+    <div class="step-nav">
+      <button id="prev" class="btn ghost" type="button">← Back</button>
+      <span id="step-count" class="muted small"></span>
+      <button id="next" class="btn" type="button">Next step →</button>
     </div>
-    <div id="recommend-out"></div>
-  </section>
-
-  <!-- ============================== Module 4 -->
-  <section id="tab-rank" class="panel">
-    <div class="card">
-      <h2>Purchasing conditions</h2>
-      <form id="rank-form" class="form-grid">
-        <label>Component <select name="reference" class="ref-select"></select></label>
-        <label>Quantity <input name="quantity" type="number" min="1" value="100" required></label>
-        <label>Currency
-          <select name="currency"><option>USD</option><option>EUR</option><option>GBP</option></select>
-        </label>
-        <label>Cost weight <output>0.45</output><input name="weight_cost" type="range" min="0" max="1" step="0.05" value="0.45"></label>
-        <label>Performance weight <output>0.35</output><input name="weight_performance" type="range" min="0" max="1" step="0.05" value="0.35"></label>
-        <label>Stock weight <output>0.20</output><input name="weight_stock" type="range" min="0" max="1" step="0.05" value="0.2"></label>
-        <button class="btn" type="submit">Rank suppliers</button>
-      </form>
-    </div>
-    <div id="rank-out"></div>
   </section>
 </main>
 

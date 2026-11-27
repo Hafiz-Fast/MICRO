@@ -110,6 +110,36 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertIn("Q99", response.json()["detail"])
 
+    def test_analyze_runs_all_four_steps_from_one_photo(self):
+        response = self.client.post("/api/analyze",
+                                    files={"image": ("board.png", png_bytes((160, 160)), "image/png")})
+        self.assertEqual(response.status_code, 200, response.text)
+        report = response.json()
+        self.assertEqual(set(report) >= {"inspection", "circuit", "replacements", "purchasing", "summary"}, True)
+        self.assertIn(report["inspection"]["verdict"]["level"], {"ok", "warn", "bad"})
+        self.assertTrue(report["circuit"]["groups"])
+        items = report["replacements"]["items"]
+        self.assertEqual([i["reference"] for i in items], ["Q1", "Q2", "Q3"])
+        self.assertTrue(all(i["best"] for i in items))
+        # Step 3 recommends the part step 4 buys, and explains every rejection in words.
+        bought_parts = {p["reference"]: p["part_number"] for p in report["purchasing"]["items"] if p["available"]}
+        for item in items:
+            if item["reference"] in bought_parts:
+                self.assertEqual(item["best"]["part_number"], bought_parts[item["reference"]])
+            self.assertTrue(all(r["reasons"] and r["source"]["url"] for r in item["rejected"]))
+        self.assertIn("not fetched live", report["purchasing"]["sources"]["text"])
+        q1 = next(p for p in report["circuit"]["parts"] if p["reference"] == "Q1")
+        self.assertTrue(q1["neighbours"] and q1["sentence"].startswith("Q1"))
+        bought = [p for p in report["purchasing"]["items"] if p["available"]]
+        self.assertTrue(bought)
+        self.assertAlmostEqual(report["summary"]["total_price"], sum(p["total_price"] for p in bought), places=2)
+        self.assertNotIn("_path", response.text)
+
+    def test_analyze_needs_a_photo(self):
+        self.assertEqual(self.client.post("/api/analyze").status_code, 422)
+        bad = self.client.post("/api/analyze", files={"image": ("x.png", b"not an image", "image/png")})
+        self.assertEqual(bad.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 
     uvicorn app.main:app --host 0.0.0.0 --port 8000
 
+One photo POST /api/analyze                       runs Modules 1-4 in order (what the UI uses)
 Module 1  POST /api/detect                       PCB defect detection (Faster R-CNN)
 Module 2  GET  /api/designs/{id}/circuit         BOM + KiCad netlist circuit map
 Module 3  POST /api/designs/{id}/recommendations MOSFET replacement filtering
@@ -24,11 +25,12 @@ from typing import Literal, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.inference import Detector, DetectorUnavailable
+from app.report import analyze_board
 from components.circuit_map import (
     DEFAULT_BOM_PATH,
     DEFAULT_NETLIST_PATH,
@@ -137,6 +139,26 @@ def model_info():
         return detector.info()
     except DetectorUnavailable as error:
         raise HTTPException(503, str(error)) from error
+
+
+# ---------------------------------------------------------------- whole pipeline
+
+@app.post("/api/analyze")
+async def analyze(image: Optional[UploadFile] = File(None), sample_index: Optional[int] = Form(None)):
+    """Check one board photo: defects, circuit, replacement parts and where to buy them."""
+    if image is not None:
+        data, filename = await _read_limited(image, MAX_IMAGE_BYTES, "Image"), image.filename
+    elif sample_index is not None:
+        path = _sample(sample_index)[0]
+        data, filename = path.read_bytes(), path.name
+    else:
+        raise HTTPException(422, "Send a board photo or pick an example")
+    try:
+        return await run_in_threadpool(analyze_board, data, filename, detector)
+    except DetectorUnavailable as error:
+        raise HTTPException(503, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
 
 
 # ---------------------------------------------------------------- Module 1
@@ -305,7 +327,12 @@ def ranking(design_id: str, request: RankingRequest):
 
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    # Stamp asset links with their modification time so browsers never pair a new page with an old script.
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for asset in ("app.css", "app.js"):
+        version = int((STATIC_DIR / asset).stat().st_mtime)
+        html = html.replace(f"/static/{asset}", f"/static/{asset}?v={version}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

@@ -1,498 +1,422 @@
 "use strict";
+/* The browser only collects the photo and shows results. All four modules run on the
+   server in one call (POST /api/analyze), which also writes the plain-language text. */
 
-const CLASS_COLORS = {
-  "Open": "#ff5a5f", "Short": "#ffb000", "Mousebite": "#2ec4ff",
-  "Spur": "#b36bff", "Copper": "#3ddc84", "Pin hole": "#ff6bd6",
-};
-// Ask the API for everything above this score once; the slider then filters locally.
-const FETCH_THRESHOLD = 0.05;
+const SEVERITY_COLOR = { serious: "#e5484d", minor: "#f5a524" };
+const STEPS = [
+  { key: "inspection", short: "Faults", render: renderInspection },
+  { key: "circuit", short: "Circuit", render: renderCircuit },
+  { key: "replacements", short: "Parts", render: renderReplacements },
+  { key: "purchasing", short: "Where to buy", render: renderPurchasing },
+  { key: "summary", short: "Summary", render: renderSummary },
+];
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmt = (v, digits = 2) => (v === null || v === undefined || v === "" ? "—"
-  : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: digits }) : esc(v));
+const usd = (v, digits = 2) => (v === null || v === undefined ? "—"
+  : `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`);
+const num = (v) => (v === null || v === undefined ? "—" : Number(v).toLocaleString());
 const safeUrl = (u) => {
   if (!u) return "";
   const url = /^https?:\/\//i.test(u) ? u : `https://${u}`;
   return /^https:\/\/[^\s"'<>]+$/i.test(url) ? url : "";
 };
+const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
 function toast(message) {
   const el = $("#toast");
   el.textContent = message;
   el.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { el.hidden = true; }, 6000);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 7000);
 }
 
 async function api(path, options = {}) {
   const response = await fetch(path, options);
   let body = null;
-  try { body = await response.json(); } catch { /* non-JSON body */ }
+  try { body = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) {
     let detail = body?.detail ?? response.statusText;
-    if (Array.isArray(detail)) detail = detail.map((d) => `${d.loc?.slice(-1)[0]}: ${d.msg}`).join("; ");
+    if (Array.isArray(detail)) detail = detail.map((d) => d.msg).join("; ");
     throw new Error(detail);
   }
   return body;
 }
 
-async function busy(button, task) {
-  const label = button.textContent;
-  button.disabled = true;
-  button.textContent = "Working…";
-  try { return await task(); }
-  catch (error) { toast(error.message); }
-  finally { button.disabled = false; button.textContent = label; }
+/* ------------------------------------------------------------ screens */
+const state = { report: null, image: null, step: 0 };
+
+function showScreen(name) {
+  $$(".screen").forEach((s) => s.classList.toggle("active", s.id === `screen-${name}`));
+  $("#stepper").hidden = name !== "result";
+  $("#restart").hidden = name === "start";
+  window.scrollTo({ top: 0 });
 }
 
-const stat = (label, value, sub = "", cls = "") =>
-  `<div class="stat"><div class="label">${esc(label)}</div>
-   <div class="value ${cls}">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
-
-/* ------------------------------------------------------------------ tabs */
-$$(".tab[data-tab]").forEach((tab) => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
-function showTab(name) {
-  $$(".tab[data-tab]").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
-  $$(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
-  if (name !== "detect") ensureCircuit();
-}
-
-/* ------------------------------------------------------------ model info */
-api("/api/model").then((m) => {
-  const badge = $("#model-badge");
-  const s = m.source || {};
-  const map = s.metrics?.test_map50;
-  badge.className = "badge ok";
-  badge.textContent = `${m.architecture} · v${s.version ?? "?"}` +
-    (map ? ` · test mAP50 ${map.toFixed(3)}` : "") + ` · ${m.device}`;
-  badge.title = `Run ${s.run_name ?? ""} (${s.run_id ?? ""})`;
-  $("#threshold").value = m.default_score_threshold ?? 0.5;
-  $("#threshold-value").textContent = Number($("#threshold").value).toFixed(2);
-}).catch((error) => {
-  const badge = $("#model-badge");
-  badge.className = "badge bad";
-  badge.textContent = "Detector unavailable";
-  badge.title = error.message;
+$("#restart").addEventListener("click", () => {
+  state.report = null;
+  showScreen("start");
 });
 
-/* ======================================================= Module 1: detect */
-const detectState = { image: null, detections: [], groundTruth: null, meta: null };
-const canvas = $("#canvas");
-const ctx = canvas.getContext("2d");
-
-$("#legend").innerHTML = Object.entries(CLASS_COLORS)
-  .map(([name, color]) => `<span style="--c:${color}">${esc(name)}</span>`).join("");
-
+/* ------------------------------------------------------------ input */
 let sampleOffset = 0;
 async function loadSamples() {
   try {
-    const data = await api(`/api/samples?limit=12&offset=${sampleOffset}`);
-    if (!data.total) { $("#samples-empty").hidden = false; $("#more-samples").hidden = true; return; }
+    const data = await api(`/api/samples?limit=8&offset=${sampleOffset}`);
+    if (!data.total) { $("#examples-block").hidden = true; return; }
     $("#samples").innerHTML = data.samples.map((s) =>
-      `<button type="button" data-index="${s.index}" title="${esc(s.name)}">
-         <img loading="lazy" src="/api/samples/${s.index}/image" alt="${esc(s.name)}"></button>`).join("");
+      `<button type="button" data-index="${s.index}" title="Example board ${s.index + 1}">
+         <img loading="lazy" src="/api/samples/${s.index}/image" alt="Example board ${s.index + 1}"></button>`).join("");
     sampleOffset = (sampleOffset + data.samples.length) % data.total;
-  } catch (error) { toast(error.message); }
+  } catch { $("#examples-block").hidden = true; }
 }
 loadSamples();
 $("#more-samples").addEventListener("click", loadSamples);
+
 $("#samples").addEventListener("click", async (event) => {
-  const button = event.target.closest("button[data-index]");
-  if (!button) return;
-  $$("#samples button").forEach((b) => b.classList.toggle("selected", b === button));
-  const index = button.dataset.index;
-  const [blob, gt] = await Promise.all([
-    fetch(`/api/samples/${index}/image`).then((r) => r.blob()),
-    api(`/api/samples/${index}/ground-truth`).catch(() => null),
-  ]);
-  runDetection(new File([blob], gt?.name || `sample-${index}.jpg`, { type: blob.type }), gt);
+  const index = event.target.closest("button[data-index]")?.dataset.index;
+  if (index === undefined) return;
+  const blob = await fetch(`/api/samples/${index}/image`).then((r) => r.blob());
+  const form = new FormData();
+  form.append("sample_index", index);
+  analyze(form, blob);
 });
 
 const input = $("#image-input");
 const dropzone = $("#dropzone");
-input.addEventListener("change", () => {
-  if (input.files[0]) { clearSampleSelection(); runDetection(input.files[0], null); }
-  input.value = "";
-});
+input.addEventListener("change", () => { if (input.files[0]) analyzeFile(input.files[0]); input.value = ""; });
 ["dragenter", "dragover"].forEach((e) => dropzone.addEventListener(e, (ev) => {
   ev.preventDefault(); dropzone.classList.add("drag");
 }));
 ["dragleave", "drop"].forEach((e) => dropzone.addEventListener(e, () => dropzone.classList.remove("drag")));
 dropzone.addEventListener("drop", (ev) => {
   ev.preventDefault();
-  const file = ev.dataTransfer.files[0];
-  if (file) { clearSampleSelection(); runDetection(file, null); }
+  if (ev.dataTransfer.files[0]) analyzeFile(ev.dataTransfer.files[0]);
 });
-function clearSampleSelection() { $$("#samples button").forEach((b) => b.classList.remove("selected")); }
 
-async function runDetection(file, groundTruth) {
-  const bitmap = await createImageBitmap(file).catch(() => null);
-  if (!bitmap) { toast("That file isn't an image the browser can read."); return; }
-  Object.assign(detectState, { image: bitmap, detections: [], groundTruth, meta: null });
-  const gtBox = $("#show-gt");
-  gtBox.disabled = !groundTruth;
-  if (!groundTruth) gtBox.checked = false;
-  $("#canvas-empty").hidden = true;
-  $("#canvas-busy").hidden = false;
-  draw();
+function analyzeFile(file) {
+  const form = new FormData();
+  form.append("image", file);
+  analyze(form, file);
+}
+
+async function analyze(form, imageBlob) {
+  const image = await createImageBitmap(imageBlob).catch(() => null);
+  if (!image) { toast("That file isn't a photo we can open. Please choose a JPG or PNG image."); return; }
+  showScreen("loading");
   try {
-    const form = new FormData();
-    form.append("image", file);
-    form.append("score_threshold", FETCH_THRESHOLD);
-    const result = await api("/api/detect", { method: "POST", body: form });
-    detectState.detections = result.detections;
-    detectState.meta = result;
+    state.report = await api("/api/analyze", { method: "POST", body: form });
+    state.image = image;
+    goTo(0);
   } catch (error) {
-    toast(error.message);
-  } finally {
-    $("#canvas-busy").hidden = true;
-    draw();
+    showScreen("start");
+    toast(`Sorry, we couldn't check this board: ${error.message}`);
   }
 }
 
-$("#threshold").addEventListener("input", (e) => {
-  $("#threshold-value").textContent = Number(e.target.value).toFixed(2);
-  draw();
+/* ------------------------------------------------------------ step viewer */
+function goTo(step) {
+  state.step = Math.max(0, Math.min(STEPS.length - 1, step));
+  showScreen("result");
+  $("#stepper").innerHTML = STEPS.map((s, i) => `<button type="button" data-step="${i}"
+      class="${i === state.step ? "current" : i < state.step ? "done" : ""}">
+      <b>${i < state.step ? "✓" : i + 1}</b><span>${esc(s.short)}</span></button>`).join("");
+  $("#step-body").innerHTML = "";
+  STEPS[state.step].render($("#step-body"), state.report);
+  $("#prev").classList.toggle("invisible", state.step === 0);
+  $("#next").classList.toggle("invisible", state.step === STEPS.length - 1);
+  $("#next").textContent = state.step === STEPS.length - 2 ? "See summary →" : "Next step →";
+  $("#step-count").textContent = `Step ${state.step + 1} of ${STEPS.length}`;
+}
+$("#stepper").addEventListener("click", (e) => {
+  const step = e.target.closest("[data-step]")?.dataset.step;
+  if (step !== undefined) goTo(Number(step));
 });
-$("#show-gt").addEventListener("change", draw);
+$("#prev").addEventListener("click", () => goTo(state.step - 1));
+$("#next").addEventListener("click", () => goTo(state.step + 1));
 
-function visibleDetections() {
-  const threshold = Number($("#threshold").value);
-  return detectState.detections.filter((d) => d.score >= threshold);
+const stepHeader = (number, title, what) => `
+  <div class="step-head">
+    <span class="step-num">Step ${number}</span>
+    <h2>${esc(title)}</h2>
+    <p class="muted">${esc(what)}</p>
+  </div>`;
+
+const verdictBox = (v) => `<div class="verdict ${v.level}">
+    <span class="verdict-icon" aria-hidden="true">${v.level === "ok" ? "✓" : "!"}</span>
+    <div><strong>${esc(v.title)}</strong><p>${esc(v.message)}</p></div></div>`;
+
+const technical = (label, html) => `<details class="tech"><summary>${esc(label)}</summary>${html}</details>`;
+
+/* ======================================================= Step 1: faults */
+function renderInspection(root, report) {
+  const r = report.inspection;
+  root.innerHTML = `
+    ${stepHeader(1, "Faults on your board", "We looked closely at every copper track (the thin lines that carry electricity) for manufacturing faults.")}
+    ${verdictBox(r.verdict)}
+    <div class="inspect">
+      <div class="card">
+        <div class="canvas-wrap"><canvas id="canvas"></canvas></div>
+        <div class="row tight canvas-foot">
+          <p class="muted small">Each box is one fault, labelled with its number and type.
+            <span class="key"><i style="background:${SEVERITY_COLOR.serious}"></i>serious</span>
+            <span class="key"><i style="background:${SEVERITY_COLOR.minor}"></i>minor</span></p>
+          <label class="check small"><input id="show-labels" type="checkbox" checked> Show labels</label>
+        </div>
+      </div>
+      <div class="card">
+        ${r.defects.length ? `<h3 class="mb">What we found</h3>
+        <ul class="defect-list">${r.groups.map((g) => `
+          <li class="${g.severity}" data-type="${esc(g.type)}">
+            <div class="row tight"><strong>${esc(g.name)} × ${g.count}</strong>
+              <span class="pill ${g.severity === "serious" ? "bad" : "warn"}">${g.severity}</span></div>
+            <p>${esc(g.meaning)}</p>
+            <p class="muted small">Fault number${g.count === 1 ? "" : "s"}: ${r.defects.filter((d) => d.type === g.type).map((d) => d.number).join(", ")}</p>
+          </li>`).join("")}</ul>
+        <p class="muted small">Point at a fault type to highlight it in the photo.</p>`
+        : `<p>Every track we checked looks healthy. You can continue to see the circuit and parts for this board.</p>`}
+      </div>
+    </div>
+    ${technical("Technical details", `
+      <p class="small">Detector: ${esc(report.technical.detector.architecture)} (model version ${esc(report.technical.detector.source?.version ?? "?")}),
+        confidence threshold ${report.technical.score_threshold}, ran in ${r.seconds} s.</p>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>#</th><th>Class</th><th class="num">Confidence</th><th>Box (x1, y1, x2, y2)</th></tr></thead>
+      <tbody>${r.defects.map((d) => `<tr><td>${d.number}</td><td>${esc(d.type)}</td><td class="num">${d.confidence}%</td>
+        <td class="mono">${d.box.map(Math.round).join(", ")}</td></tr>`).join("")}</tbody></table></div>`)}`;
+
+  const canvas = $("#canvas");
+  const redraw = (highlight = null) => drawDefects(canvas, state.image, r.defects, $("#show-labels").checked, highlight);
+  redraw();
+  $("#show-labels").addEventListener("change", () => redraw());
+  $$(".defect-list li").forEach((li) => {
+    li.addEventListener("mouseenter", () => redraw(li.dataset.type));
+    li.addEventListener("mouseleave", () => redraw());
+  });
 }
 
-function draw() {
-  const { image, groundTruth, meta } = detectState;
-  if (!image) return;
-  canvas.width = image.width;
-  canvas.height = image.height;
+function drawDefects(canvas, image, defects, showLabels = true, highlight = null) {
+  const ctx = canvas.getContext("2d");
+  // Draw at 2x so labels stay sharp when the photo is shown large.
+  const k = Math.max(1, Math.round(1280 / Math.max(image.width, image.height)));
+  canvas.width = image.width * k;
+  canvas.height = image.height * k;
+  ctx.scale(k, k);
   ctx.drawImage(image, 0, 0);
-  const scale = Math.max(1, image.width / 640);
-  const shown = visibleDetections();
-
-  if ($("#show-gt").checked && groundTruth) {
-    ctx.setLineDash([6 * scale, 4 * scale]);
-    ctx.lineWidth = 2 * scale;
-    ctx.strokeStyle = "#ffffff";
-    groundTruth.detections.forEach(({ box: [x1, y1, x2, y2] }) => ctx.strokeRect(x1, y1, x2 - x1, y2 - y1));
-    ctx.setLineDash([]);
-  }
-  ctx.font = `600 ${12 * scale}px system-ui, sans-serif`;
-  ctx.textBaseline = "bottom";
-  shown.forEach((d) => {
+  const s = Math.max(1, image.width / 640);
+  ctx.font = `700 ${11 * s}px system-ui, sans-serif`;
+  ctx.textBaseline = "middle";
+  defects.forEach((d) => {
+    const dim = highlight && d.type !== highlight;
+    ctx.globalAlpha = dim ? 0.2 : 1;
     const [x1, y1, x2, y2] = d.box;
-    const color = CLASS_COLORS[d.class_name] || "#ffffff";
-    ctx.lineWidth = 2.5 * scale;
+    const color = SEVERITY_COLOR[d.severity];
+    ctx.lineWidth = (highlight && !dim ? 3.5 : 2.5) * s;
     ctx.strokeStyle = color;
     ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-    const label = `${d.class_name} ${(d.score * 100).toFixed(0)}%`;
-    const w = ctx.measureText(label).width + 8 * scale;
-    const h = 16 * scale;
-    const ty = y1 - h < 0 ? y2 + h : y1;
+    const label = showLabels ? `${d.number} ${d.name}` : String(d.number);
+    const w = ctx.measureText(label).width + 8 * s;
+    const h = 16 * s;
+    const lx = Math.min(image.width - w, Math.max(0, x1));
+    const ly = y1 - h < 0 ? y2 : y1 - h;
     ctx.fillStyle = color;
-    ctx.fillRect(x1, ty - h, w, h);
+    ctx.fillRect(lx, ly, w, h);
     ctx.fillStyle = "#000";
-    ctx.fillText(label, x1 + 4 * scale, ty - 2 * scale);
+    ctx.fillText(label, lx + 4 * s, ly + h / 2 + 0.5 * s);
   });
-
-  if (!meta) { $("#detect-summary").innerHTML = ""; $("#detect-table").hidden = true; $("#detect-meta").textContent = ""; return; }
-  $("#detect-meta").textContent = `${meta.filename} · ${meta.image.width}×${meta.image.height} · ${meta.inference_ms} ms`;
-  const counts = {};
-  shown.forEach((d) => { counts[d.class_name] = (counts[d.class_name] || 0) + 1; });
-  const gtCount = groundTruth ? groundTruth.detections.length : null;
-  $("#detect-summary").innerHTML =
-    `<span class="chip ${shown.length ? "warn" : "ok"}"><b>${shown.length}</b> defect${shown.length === 1 ? "" : "s"} found</span>` +
-    (gtCount !== null ? `<span class="chip">${gtCount} in ground truth</span>` : "") +
-    Object.entries(counts).map(([name, n]) =>
-      `<span class="chip"><span class="swatch" style="background:${CLASS_COLORS[name]}"></span>${esc(name)}: ${n}</span>`).join("");
-  const tbody = $("#detect-table tbody");
-  tbody.innerHTML = shown.map((d, i) => `<tr><td>${i + 1}</td>
-      <td><span class="swatch" style="background:${CLASS_COLORS[d.class_name]}"></span>${esc(d.class_name)}</td>
-      <td class="num">${(d.score * 100).toFixed(1)}%</td>
-      <td class="mono">${d.box.map((v) => Math.round(v)).join(", ")}</td></tr>`).join("");
-  $("#detect-table").hidden = !shown.length;
+  ctx.globalAlpha = 1;
 }
 
-/* ===================================================== Module 2: circuit */
-let designId = localStorage.getItem("micro.design") || "default";
-let circuitLoaded = null;
+/* ======================================================= Step 2: circuit */
+const KIND_COLOR = {
+  "Transistors": "#3fbf8c", "Chips": "#6aa8ff", "Resistors": "#d6a75a", "Capacitors": "#c78bf2",
+  "Diodes": "#ef7f7f", "Coils (inductors)": "#5ccfd6", "Connectors": "#9aa5a0",
+};
+const kindColor = (kind) => KIND_COLOR[kind] || "#9aa5a0";
 
-async function ensureCircuit(force = false) {
-  if (!force && circuitLoaded === designId) return;
-  circuitLoaded = designId;
-  try {
-    renderCircuit(await api(`/api/designs/${designId}/circuit`));
-  } catch (error) {
-    if (designId !== "default") { setDesign("default"); toast(`${error.message} Switched back to the default board.`); return; }
-    $("#circuit-out").innerHTML = `<div class="alert bad">${esc(error.message)}</div>`;
-  }
-}
+function renderCircuit(root, report) {
+  const c = report.circuit;
+  const parts = Object.fromEntries(c.parts.map((p) => [p.reference, p]));
+  const first = c.parts.find((p) => p.replaceable) || c.parts[0];
+  root.innerHTML = `
+    ${stepHeader(2, "The circuit on your board", c.message)}
+    <div class="callout"><strong>${esc(c.headline)}.</strong>
+      ${c.check.ok ? "✓ " : "⚠ "}${esc(c.check.message)}
+      ${c.defects_on_tracks ? ` ${plural(c.defects_on_tracks, "fault")} from step 1 ${c.defects_on_tracks === 1 ? "is" : "are"} on these tracks, so the wiring they cut or join would not work as designed.` : ""}</div>
 
-function setDesign(id) {
-  designId = id;
-  localStorage.setItem("micro.design", id);
-  $("#recommend-out").innerHTML = "";
-  $("#rank-out").innerHTML = "";
-  ensureCircuit(true);
-}
+    <div class="tiles">${c.groups.map((g) => `
+      <div class="tile tinted" style="--k:${kindColor(g.name)}"><div class="tile-num">${g.count}</div><div><strong>${esc(g.name)}</strong>
+        <p class="muted small">${esc(g.role)}</p></div></div>`).join("")}</div>
 
-$("#design-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  busy(event.submitter, async () => {
-    const result = await api("/api/designs", { method: "POST", body: new FormData(event.target) });
-    event.target.reset();
-    setDesign(result.design_id);
-  });
-});
-$("#use-default").addEventListener("click", () => setDesign("default"));
-
-function renderCircuit(c) {
-  const v = c.validation;
-  $("#design-active").innerHTML = `Active design: <b>${c.design_id === "default" ? "default board" : esc(c.design_id)}</b>` +
-    (c.design?.tool ? ` · ${esc(c.design.tool)}` : "") + (c.design?.date ? ` · ${esc(c.design.date)}` : "");
-
-  const refs = c.mosfet_references;
-  $$(".ref-select").forEach((sel) => {
-    const previous = sel.value;
-    sel.innerHTML = refs.length ? refs.map((r) => `<option>${esc(r)}</option>`).join("")
-      : `<option value="">No Q references</option>`;
-    if (refs.includes(previous)) sel.value = previous;
-  });
-
-  const issues = [
-    ["References only in BOM", v.bom_only_references],
-    ["References only in netlist", v.netlist_only_references],
-    ["Value mismatches", v.value_mismatches.map((m) => `${m.reference}: ${m.bom_value} ≠ ${m.netlist_value}`)],
-    ["Footprint mismatches", v.footprint_mismatches.map((m) => m.reference)],
-    ["Unknown node references", v.unknown_node_references.map((m) => `${m.reference}:${m.pin}`)],
-  ].filter(([, list]) => list.length);
-
-  $("#circuit-out").innerHTML = `
-    <div class="grid-4">
-      ${stat("Cross-validation", v.is_valid ? "Valid" : "Issues", v.is_valid ? "BOM and netlist agree" : `${issues.length} issue type(s)`, v.is_valid ? "ok" : "bad")}
-      ${stat("Components", v.matched_component_count, `${v.bom_component_count} in BOM · ${v.netlist_component_count} in netlist`)}
-      ${stat("Nets", v.active_nets, `${v.total_nets} total · ${v.unconnected_nets} unconnected`)}
-      ${stat("Pin connections", v.total_pin_connections)}
-    </div>
-    ${issues.map(([label, list]) => `<div class="alert bad"><b>${esc(label)}:</b> ${list.map(esc).join(", ")}</div>`).join("")}
-    ${v.netlist_non_bom_hardware.length ? `<p class="note">Netlist-only hardware not expected in the BOM: ${v.netlist_non_bom_hardware.map(esc).join(", ")}</p>` : ""}
     <div class="card">
-      <div class="row"><h2>Components</h2>
-        <div class="chips">${Object.entries(c.category_summary).map(([k, n]) => `<span class="chip">${esc(k)}: ${n}</span>`).join("")}</div>
+      <h3 class="mb">Explore the parts</h3>
+      <p class="muted small">Click any part to see what it does and what it is wired to.</p>
+      <div class="explorer">
+        <div class="part-groups">${c.groups.map((g) => `
+          <div class="part-group"><div class="small"><b>${esc(g.name)}</b> <span class="muted">· ${esc(g.role)}</span></div>
+            <div class="part-chips">${g.references.map((ref) => `<button type="button" class="part-chip" data-ref="${esc(ref)}"
+              style="--k:${kindColor(g.name)}">${esc(ref)}</button>`).join("")}</div></div>`).join("")}
+        </div>
+        <div id="part-detail" class="part-detail"></div>
       </div>
-      <div class="table-wrap"><table class="table">
-        <thead><tr><th>Ref</th><th>Category</th><th>Value</th><th>Footprint</th><th class="num">Pins</th><th>Connections</th><th></th></tr></thead>
-        <tbody>${c.components.map(componentRow).join("")}</tbody>
-      </table></div>
-    </div>`;
-}
-
-function componentRow(comp) {
-  const isMosfet = comp.reference.toUpperCase().startsWith("Q");
-  const pins = comp.pins.map((p) => `<tr><td class="mono">${esc(p.pin)}</td><td>${esc(p.pinfunction)}</td>
-      <td class="mono">${esc(p.net_name)}</td><td class="mono small">${p.connected_peers.map(esc).join(", ") || "—"}</td></tr>`).join("");
-  const datasheet = safeUrl(comp.datasheet);
-  return `<tr>
-    <td><b>${esc(comp.reference)}</b></td><td>${esc(comp.category)}</td>
-    <td>${esc(comp.value)}${datasheet ? ` <a href="${esc(datasheet)}" target="_blank" rel="noopener">datasheet</a>` : ""}</td>
-    <td class="mono small">${esc(comp.footprint)}</td>
-    <td class="num">${comp.active_pin_count}/${comp.pin_count}</td>
-    <td>${comp.pins.length ? `<details><summary>${comp.pins.length} pins</summary>
-      <table class="table compact"><thead><tr><th>Pin</th><th>Function</th><th>Net</th><th>Peers</th></tr></thead>
-      <tbody>${pins}</tbody></table></details>` : "—"}</td>
-    <td>${isMosfet ? `<button class="link" data-goto="${esc(comp.reference)}">Find replacements →</button>` : ""}</td>
-  </tr>`;
-}
-
-$("#circuit-out").addEventListener("click", (event) => {
-  const ref = event.target.closest("[data-goto]")?.dataset.goto;
-  if (!ref) return;
-  $$(".ref-select").forEach((sel) => { sel.value = ref; });
-  showTab("recommend");
-  $("#recommend-form").requestSubmit();
-});
-
-/* ================================================ Module 3: recommendations */
-function formPayload(form) {
-  const payload = {};
-  for (const el of form.elements) {
-    if (!el.name) continue;
-    if (el.type === "checkbox") payload[el.name] = el.checked;
-    else if (el.type === "number" || el.type === "range") { if (el.value !== "") payload[el.name] = Number(el.value); }
-    else payload[el.name] = el.value;
-  }
-  return payload;
-}
-
-$("#recommend-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const button = $("button[type=submit]", event.target);
-  busy(button, async () => {
-    const report = await api(`/api/designs/${designId}/recommendations`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(formPayload(event.target)),
-    });
-    renderRecommendations(report);
-  });
-});
-
-const REQ_LABELS = [
-  ["min_vds_v", "Min V_DS", "V"], ["min_id_a", "Min I_D", "A"], ["max_vgs_th_v", "Max V_GS(th)", "V"],
-  ["max_rds_on_ohm", "Max R_DS(on)", "Ω"], ["min_pd_w", "Min P_D", "W"],
-];
-
-function requirementsCard(req, target) {
-  const op = req.dynamic_circuit_derivation || {};
-  return `<div class="card">
-    <h2>${esc(target.reference)} · ${esc(target.value)} <span class="muted small">${esc(target.footprint)}</span></h2>
-    <div class="chips">
-      <span class="chip">Package ${esc(req.package)}</span><span class="chip">${esc(req.channel)}</span>
-      <span class="chip">Pinout ${Object.entries(req.pinout || {}).map(([p, f]) => `${esc(p)}=${esc(f)}`).join(" ")}</span>
-      ${REQ_LABELS.map(([k, label, unit]) => `<span class="chip">${label} ${fmt(req[k], 4)} ${unit}</span>`).join("")}
     </div>
-    <p class="note">Derived from the netlist: operating voltage ${fmt(op.operating_voltage_v)} V, smallest connected
-      resistor ${fmt(op.minimum_connected_resistance_ohm)} Ω, estimated branch current ${fmt(op.estimated_branch_current_a, 4)} A
-      (safety factors ×${fmt(op.vds_safety_factor)} V, ×${fmt(op.id_safety_factor)} I).</p>
-  </div>`;
+
+    ${technical("See every part in a table", `
+      <p class="small">Copper covers ${c.copper_coverage}% of the photo, in ${c.copper_regions} separate copper areas.</p>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>Label on board</th><th>Type</th><th>Value / model</th><th>Wired to</th><th>Power lines</th></tr></thead>
+      <tbody>${c.parts.map((p) => `<tr><td><b>${esc(p.reference)}</b></td><td>${esc(p.kind)}</td><td>${esc(p.value)}</td>
+        <td>${p.neighbours.map((n) => esc(n.reference)).join(", ") || "—"}</td><td class="small">${p.power_lines.map(esc).join(", ") || "—"}</td></tr>`).join("")}</tbody></table></div>`)}`;
+
+  const select = (ref) => {
+    $$(".part-chip").forEach((b) => b.classList.toggle("selected", b.dataset.ref === ref));
+    renderPartDetail($("#part-detail"), parts[ref]);
+  };
+  $(".explorer", root).addEventListener("click", (e) => {
+    const ref = e.target.closest("[data-ref]")?.dataset.ref;
+    if (ref && parts[ref]) select(ref);
+  });
+  select(first.reference);
 }
 
-function renderRecommendations(r) {
-  const s = r.summary;
-  const eligible = r.eligible_candidates.map((c) => {
-    const ds = safeUrl(c.datasheet?.url);
-    return `<tr>
-      <td><b>${esc(c.part_number)}</b><div class="muted small">${esc(c.manufacturer)}</div></td>
-      <td>${esc(c.package)}</td>
-      <td class="num">${fmt(c.specs.vds_max_v)} V</td><td class="num">${fmt(c.specs.id_max_a)} A</td>
-      <td class="num">${fmt(c.specs.vgs_th_max_v)} V</td><td class="num">${fmt(c.specs.rds_on_max_ohm)} Ω</td>
-      <td class="num">${fmt(c.specs.pd_max_w)} W</td>
-      <td class="num">${fmt(c.electrical_suitability_score, 1)}<div class="bar"><i style="width:${Math.min(100, c.electrical_suitability_score)}%"></i></div></td>
-      <td class="num">${fmt(c.logistic_compatibility_probability * 100, 1)}%</td>
-      <td>${c.requires_human_review ? `<span class="chip warn">Review: ${c.missing_required_specs.concat(c.missing_optional_specs).map(esc).join(", ")}</span>` : `<span class="chip ok">Complete</span>`}</td>
-      <td>${ds ? `<a href="${esc(ds)}" target="_blank" rel="noopener">${esc(c.datasheet.revision || "datasheet")}</a>` : "—"}
-        ${c.datasheet?.evidence ? `<details><summary>evidence</summary><p class="small">${esc(c.datasheet.evidence)}</p></details>` : ""}</td>
-    </tr>`;
-  }).join("");
-  const rejected = r.rejected_candidates.map((c) => `<tr><td><b>${esc(c.part_number)}</b>
-      <div class="muted small">${esc(c.manufacturer)}</div></td><td>${esc(c.package)}</td>
-      <td class="small">${c.violations.map(esc).join("<br>")}</td></tr>`).join("");
-
-  $("#recommend-out").innerHTML = `
-    <div class="grid-4">
-      ${stat("Catalog parts", s.total_catalog_candidates)}
-      ${stat("Eligible", s.eligible_count, "", s.eligible_count ? "ok" : "bad")}
-      ${stat("Rejected", s.rejected_count)}
-      ${stat("Need review", s.flagged_missing_specs_count, "missing specs")}
-    </div>
-    ${requirementsCard(r.operating_requirements, r.target_component)}
-    <div class="card"><h2>Eligible replacements</h2>
-      ${eligible ? `<div class="table-wrap"><table class="table">
-        <thead><tr><th>Part</th><th>Package</th><th class="num">V<sub>DS</sub></th><th class="num">I<sub>D</sub></th>
-        <th class="num">V<sub>GS(th)</sub></th><th class="num">R<sub>DS(on)</sub></th><th class="num">P<sub>D</sub></th>
-        <th class="num">Suitability</th><th class="num">Compat. prob.</th><th>Specs</th><th>Datasheet</th></tr></thead>
-        <tbody>${eligible}</tbody></table></div>` : `<p class="muted">No catalog part meets these requirements.</p>`}
-      <p class="note">${esc(r.disclaimer)}</p>
-      <button class="btn ghost" id="to-ranking" ${s.eligible_count ? "" : "disabled"}>Rank these by supplier →</button>
-    </div>
-    <div class="card"><details><summary>${s.rejected_count} rejected part(s) and why</summary>
-      <table class="table compact"><thead><tr><th>Part</th><th>Package</th><th>Violations</th></tr></thead>
-      <tbody>${rejected}</tbody></table></details></div>`;
-  $("#to-ranking").addEventListener("click", () => {
-    $("select[name=reference]", $("#rank-form")).value = r.target_component.reference;
-    showTab("rank");
-    $("#rank-form").requestSubmit();
+function renderPartDetail(el, part) {
+  const n = part.neighbours.length;
+  const W = 340, H = 240, cx = W / 2, cy = 112, R = 86;
+  const nodes = part.neighbours.map((nb, i) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(n, 1);
+    return { ...nb, x: cx + R * Math.cos(a) * 1.35, y: cy + R * Math.sin(a) };
   });
+  const box = (x, y, label, color, big = false, ref = "") => {
+    const w = big ? 78 : 50, h = big ? 34 : 26;
+    return `<g ${ref ? `data-ref="${esc(ref)}" class="node"` : ""}>
+      <rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="7" fill="var(--surface)" stroke="${color}" stroke-width="${big ? 3 : 2}"/>
+      <text x="${x}" y="${y + 1}" text-anchor="middle" dominant-baseline="middle" font-size="${big ? 14 : 12}" font-weight="700" fill="var(--ink)">${esc(label)}</text></g>`;
+  };
+  el.innerHTML = `
+    <div class="row tight"><h3>${esc(part.reference)} <span class="muted">· ${esc(part.value)}</span></h3>
+      <span class="pill" style="background:color-mix(in srgb, ${kindColor(part.kind)} 22%, transparent)">${esc(part.kind)}</span></div>
+    <p>${esc(part.sentence)}</p>
+    <svg class="wiring" viewBox="0 0 ${W} ${H}" role="img" aria-label="Parts wired directly to ${esc(part.reference)}">
+      ${nodes.map((p) => `<line x1="${cx}" y1="${cy}" x2="${p.x}" y2="${p.y}" stroke="var(--line)" stroke-width="2"/>`).join("")}
+      ${nodes.map((p) => box(p.x, p.y, p.reference, kindColor(p.kind), false, p.reference)).join("")}
+      ${box(cx, cy, part.reference, kindColor(part.kind), true)}
+      ${n ? "" : `<text x="${cx}" y="${cy + 44}" text-anchor="middle" font-size="12" fill="var(--muted)">No direct signal wires. It only joins the power lines.</text>`}
+      ${part.power_lines.length ? `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="12" fill="var(--muted)">Also on: ${esc(part.power_lines.join(", "))}</text>` : ""}
+    </svg>
+    ${part.replaceable ? `<p class="small good">This is one of the transistors we find a modern replacement for in step 3.</p>` : ""}`;
 }
 
-/* ===================================================== Module 4: ranking */
-$$("#rank-form input[type=range]").forEach((el) => el.addEventListener("input", () => {
-  el.previousElementSibling.textContent = Number(el.value).toFixed(2);
-}));
+/* ======================================================= Step 3: parts */
+const TRANSISTOR = KIND_COLOR["Transistors"];
+const refChip = (ref) => `<span class="ref-chip" style="--k:${TRANSISTOR}">${esc(ref)}</span>`;
 
-$("#rank-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const button = $("button[type=submit]", event.target);
-  busy(button, async () => {
-    const payload = formPayload(event.target);
-    // Carry the Module 3 overrides over so both tabs rank the same candidate set.
-    Object.assign(payload, Object.fromEntries(Object.entries(formPayload($("#recommend-form")))
-      .filter(([k]) => k !== "reference")));
-    const report = await api(`/api/designs/${designId}/ranking`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-    });
-    renderRanking(report);
-  });
-});
+function renderReplacements(root, report) {
+  const r = report.replacements;
+  root.innerHTML = `
+    ${stepHeader(3, "Replacement parts", r.message)}
+    <div class="callout" style="--k:${TRANSISTOR}"><strong>${esc(r.headline)}.</strong></div>
+    ${r.items.map((item) => `
+      <div class="card part tinted" style="--k:${TRANSISTOR}">
+        <div class="part-head">
+          <div><span class="muted small">Transistor ${refChip(item.reference)}</span>
+            <h3>Original: <span class="old-part">${esc(item.original)}</span></h3></div>
+          <span class="arrow" aria-hidden="true">→</span>
+          <div>${item.best ? `<span class="muted small">Our pick</span>
+            <h3><span class="new-part">${esc(item.best.part_number)}</span></h3>
+            <span class="muted small">by ${esc(item.best.manufacturer)}</span>`
+            : `<h3 class="bad">No fitting part found</h3>`}</div>
+        </div>
+        <div class="grid-2 tight">
+          <div class="soft-box"><p class="small"><b>A replacement must:</b></p>
+            <ul class="checks">${item.needs.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>
+          <div class="soft-box"><p class="small"><b>Our search:</b> we checked ${item.checked} parts and
+            ${plural(item.fitting, "part")} ${item.fitting === 1 ? "meets" : "meet"} every requirement.
+            ${item.best ? `Our pick is <b>${esc(item.best.part_number)}</b>: it does the job safely and is the best value to buy (see the next step).` : ""}</p>
+            ${item.best?.needs_review ? `<p class="small warn-text">Some of its specifications are missing from our catalog, so please double-check its datasheet.</p>` : ""}
+            ${safeUrl(item.best?.datasheet_url) ? `<a class="small" href="${esc(safeUrl(item.best.datasheet_url))}" target="_blank" rel="noopener">Open the manufacturer's datasheet ↗</a>` : ""}</div>
+        </div>
+        ${technical(`All ${item.fitting} fitting parts and why ${item.rejected.length} others were rejected`, `
+          <div class="table-wrap"><table class="table compact"><thead><tr><th>Part</th><th class="num">Max volts</th>
+            <th class="num">Max current</th><th class="num">Switch-on voltage</th><th class="num">Resistance when on</th></tr></thead>
+          <tbody>${item.options.map((o) => `<tr><td><b>${esc(o.part_number)}</b> <span class="muted">${esc(o.manufacturer)}</span></td>
+            <td class="num">${num(o.specs.vds_max_v)} V</td><td class="num">${num(o.specs.id_max_a * 1000)} mA</td>
+            <td class="num">${num(o.specs.vgs_th_max_v)} V</td><td class="num">${num(o.specs.rds_on_max_ohm)} Ω</td></tr>`).join("")}</tbody></table></div>
+          <div class="table-wrap"><table class="table compact"><thead><tr><th>Rejected part</th><th>Reason</th></tr></thead>
+          <tbody>${item.rejected.map((x) => `<tr><td><b>${esc(x.part_number)}</b></td><td class="small">${x.reasons.map(esc).join("<br>")}</td></tr>`).join("")}</tbody></table></div>`)}
+      </div>`).join("")}`;
+}
 
-function sparkline(history, forecast) {
-  const values = [...history, ...forecast];
+/* ======================================================= Step 4: buying */
+function trendLine(trend) {
+  const values = [...trend.history, ...trend.forecast];
   if (values.length < 2) return "";
-  const min = Math.min(...values), max = Math.max(...values), span = max - min || 1;
-  const x = (i) => (i / (values.length - 1)) * 110 + 2;
-  const y = (v) => 24 - ((v - min) / span) * 20;
+  // Keep at least ±10% of vertical range so tiny changes don't look like big swings.
+  const mid = (Math.min(...values) + Math.max(...values)) / 2;
+  const min = Math.min(...values, mid * 0.9), max = Math.max(...values, mid * 1.1), span = max - min || 1;
+  const x = (i) => (i / (values.length - 1)) * 196 + 2;
+  const y = (v) => 34 - ((v - min) / span) * 28;
   const path = (pts, offset) => pts.map((v, i) => `${i ? "L" : "M"}${x(i + offset).toFixed(1)},${y(v).toFixed(1)}`).join("");
-  const join = history.length - 1;
-  return `<svg width="114" height="28" viewBox="0 0 114 28" aria-label="price history and forecast">
-    <path d="${path(history, 0)}" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".7"/>
-    <path d="${path([history[join], ...forecast], join)}" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="3 2"/>
-  </svg>`;
+  const join = trend.history.length - 1;
+  return `<svg class="trend" viewBox="0 0 200 40" aria-label="Price trend and forecast">
+    <path d="${path(trend.history, 0)}" fill="none" stroke="currentColor" stroke-width="2" opacity=".55"/>
+    <path d="${path([trend.history[join], ...trend.forecast], join)}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 3"/>
+  </svg><div class="muted small">Solid: past 6 weeks (simulated) · dashed: forecast</div>`;
 }
 
-function renderRanking(r) {
-  const cur = r.purchasing_conditions.currency;
-  const qty = r.purchasing_conditions.quantity;
-  const ps = r.price_summary || {};
-  const alerts = r.alerts || {};
-  const alertList = [
-    ["Stale quotes", alerts.stale_quote_parts], ["Insufficient stock", alerts.insufficient_stock_parts],
-    ["Missing specs", alerts.missing_spec_parts],
-  ].filter(([, list]) => list && list.length);
+const TREND_COLOR = { up: "#ef7f7f", down: "#3fbf8c", flat: "#6aa8ff" };
 
-  const rows = r.ranked_candidates.map((c) => {
-    const q = c.best_quote;
-    const ml = c.ml_predictions || {};
-    const lstm = ml.lstm_forecast || {};
-    const others = (q.all_supplier_quotes || []).map((o) => `<tr><td>${esc(o.supplier)}</td><td class="mono">${esc(o.sku)}</td>
-        <td class="num">${fmt(o.original_unit_price, 4)} ${esc(o.original_currency)}</td>
-        <td class="num">${fmt(o.normalized_unit_price, 4)} ${esc(cur)}</td><td class="num">${fmt(o.stock, 0)}</td>
-        <td class="num">${fmt(o.lead_time_days, 0)} d</td><td class="num">${fmt(o.quote_age_days, 1)} d${o.is_stale_quote ? " ⚠" : ""}</td></tr>`).join("");
-    return `<tr>
-      <td class="num"><b>#${c.rank}</b></td>
-      <td><b>${esc(c.part_number)}</b><div class="muted small">${esc(c.manufacturer)}</div></td>
-      <td>${esc(q.supplier)}<div class="muted small mono">${esc(q.sku)}</div></td>
-      <td class="num">${fmt(q.normalized_unit_price, 4)}<div class="muted small">${fmt(q.total_price)} total</div></td>
-      <td class="num">${fmt(q.stock, 0)}${q.sufficient_stock ? "" : ` <span class="chip bad">short</span>`}<div class="muted small">${fmt(q.lead_time_days, 0)} d lead</div></td>
-      <td class="num"><b>${fmt(c.scores.total_score, 1)}</b><div class="bar"><i style="width:${Math.min(100, c.scores.total_score)}%"></i></div>
-        <div class="muted small">C ${fmt(c.scores.cost_score, 0)} · P ${fmt(c.scores.performance_score, 0)} · S ${fmt(c.scores.stock_score, 0)}${c.scores.penalty ? ` · −${fmt(c.scores.penalty, 0)}` : ""}</div></td>
-      <td class="small">${ml.linear_regression_valuation ? `<span class="chip">${esc(ml.linear_regression_valuation.replace(/_/g, " "))}</span>
-        <div class="muted">fair ${fmt(ml.linear_regression_fair_unit_price, 4)}</div>` : "—"}</td>
-      <td class="small">${lstm.price_history_6w ? `${sparkline(lstm.price_history_6w, lstm.price_forecast_3w || [])}
-        <div class="muted">next ${fmt(lstm.predicted_next_unit_price, 4)}</div>` : "—"}</td>
-      <td class="small">${esc(c.tradeoff_explanation)}
-        ${others ? `<details><summary>${q.all_supplier_quotes.length} supplier quote(s)</summary>
-        <table class="table compact"><thead><tr><th>Supplier</th><th>SKU</th><th class="num">Quoted</th><th class="num">Normalized</th>
-        <th class="num">Stock</th><th class="num">Lead</th><th class="num">Age</th></tr></thead><tbody>${others}</tbody></table></details>` : ""}</td>
-    </tr>`;
-  }).join("");
+function renderPurchasing(root, report) {
+  const r = report.purchasing;
+  root.innerHTML = `
+    ${stepHeader(4, "Where to buy", r.message)}
+    <div class="callout" style="--k:${TRANSISTOR}"><strong>${esc(r.headline)}.</strong> Buying all of them costs about <b>${usd(r.total_price)}</b>.
+      <span class="muted small">Prices are from a saved supplier price list, so check the live price before ordering.</span></div>
+    ${r.items.map((p) => !p.available ? `<div class="card"><h3>Transistor ${refChip(p.reference)}</h3><p>${esc(p.message)}</p></div>` : `
+      <div class="card buy tinted" style="--k:${TRANSISTOR}">
+        <div class="buy-head">
+          <div><span class="muted small">For transistor ${refChip(p.reference)}</span>
+            <h3><span class="new-part">${esc(p.part_number)}</span> from <span class="good">${esc(p.supplier)}</span></h3>
+            <span class="muted small">Supplier code ${esc(p.sku)}</span></div>
+          <div class="price"><div class="big-num">${usd(p.total_price)}</div>
+            <div class="muted small">${usd(p.unit_price, 3)} each × ${r.quantity}</div></div>
+        </div>
+        <div class="facts">
+          <div style="--k:${p.enough_stock ? "#3fbf8c" : "#ef7f7f"}"><span class="muted small">In stock</span><strong>${num(p.in_stock)}</strong>
+            <span class="small ${p.enough_stock ? "good" : "bad"}">${p.enough_stock ? "Enough for your order" : "Not enough for your order"}</span></div>
+          <div style="--k:#6aa8ff"><span class="muted small">Delivery</span><strong>${plural(p.delivery_days, "day")}</strong></div>
+          <div style="--k:${TREND_COLOR[p.trend?.direction] || "#9aa5a0"}"><span class="muted small">Price next week</span><strong>${{ up: "Rising ↑", down: "Falling ↓", flat: "Steady" }[p.trend?.direction] ?? "—"}</strong></div>
+        </div>
+        ${p.value_note ? `<p class="small">💲 ${esc(p.value_note)}</p>` : ""}
+        ${p.trend ? `<div class="trend-box"><p class="small"><b>Price outlook:</b> the price ${esc(p.trend.text)}.</p>${trendLine(p.trend)}</div>` : ""}
+        ${technical(`Compare all ${p.alternatives.length} options`, `
+          <div class="table-wrap"><table class="table compact"><thead><tr><th>Rank</th><th>Part</th><th>Supplier</th><th class="num">Each</th>
+            <th class="num">Total</th><th class="num">Stock</th><th class="num">Delivery</th><th class="num">Score</th></tr></thead>
+          <tbody>${p.alternatives.map((a) => `<tr><td>#${a.rank}</td><td><b>${esc(a.part_number)}</b></td><td>${esc(a.supplier)}</td>
+            <td class="num">${usd(a.unit_price, 3)}</td><td class="num">${usd(a.total_price)}</td><td class="num">${num(a.in_stock)}</td>
+            <td class="num">${a.delivery_days} d</td><td class="num">${a.score}</td></tr>`).join("")}</tbody></table></div>
+          <p class="small muted">${esc(p.why)}</p>`)}
+      </div>`).join("")}`;
+}
 
-  const best = r.ranked_candidates[0];
-  $("#rank-out").innerHTML = `
-    <div class="grid-4">
-      ${stat("Top pick", best ? esc(best.part_number) : "—", best ? `${esc(best.best_quote.supplier)} · score ${fmt(best.scores.total_score, 1)}` : "", best ? "ok" : "bad")}
-      ${stat("Unit price range", ps.lowest_unit_price !== undefined ? `${fmt(ps.lowest_unit_price, 4)}–${fmt(ps.highest_unit_price, 4)}` : "—", `${esc(cur)} @ qty ${fmt(qty, 0)}`)}
-      ${stat("Max savings", ps.max_total_savings_at_quantity !== undefined ? `${fmt(ps.max_total_savings_at_quantity)} ${esc(cur)}` : "—", "cheapest vs most expensive order")}
-      ${stat("Weights", `${fmt(r.weights.cost)} / ${fmt(r.weights.performance)} / ${fmt(r.weights.stock)}`, "cost / performance / stock")}
+/* ======================================================= Summary */
+function renderSummary(root, report) {
+  const s = report.summary;
+  root.innerHTML = `
+    <div class="step-head"><span class="step-num">Summary</span><h2>Your board report</h2>
+      <p class="muted">Everything we found, on one page.</p></div>
+    ${verdictBox(s.verdict)}
+    <div class="tiles">
+      <div class="tile"><div class="tile-num">${s.defect_count}</div><div><strong>Faults found</strong><p class="muted small">See step 1</p></div></div>
+      <div class="tile"><div class="tile-num">${s.part_count}</div><div><strong>Parts on the board</strong><p class="muted small">See step 2</p></div></div>
+      <div class="tile"><div class="tile-num">${usd(s.total_price, 0)}</div><div><strong>Total parts cost</strong><p class="muted small">${report.purchasing.quantity} of each</p></div></div>
+      <div class="tile"><div class="tile-num">${s.delivery_days ?? "—"}</div><div><strong>Days to get everything</strong><p class="muted small">Slowest delivery</p></div></div>
     </div>
-    ${alertList.map(([label, list]) => `<div class="alert warn"><b>${esc(label)}:</b> ${list.map(esc).join(", ")}</div>`).join("")}
-    <div class="card"><h2>Ranked candidates for ${esc(r.target_component.reference)}</h2>
-      ${rows ? `<div class="table-wrap"><table class="table">
-        <thead><tr><th class="num">Rank</th><th>Part</th><th>Best supplier</th><th class="num">Unit (${esc(cur)})</th>
-        <th class="num">Stock</th><th class="num">Score</th><th>Fair price (LR)</th><th>Price trend (LSTM)</th><th>Trade-offs</th></tr></thead>
-        <tbody>${rows}</tbody></table></div>` : `<p class="muted">No eligible candidate has a supplier quote.</p>`}
-      ${r.unquoted_candidates?.length ? `<p class="note">Eligible but not quoted: ${r.unquoted_candidates.map((u) => esc(u.part_number || u)).join(", ")}</p>` : ""}
-      <p class="note">${esc(r.disclaimer)}</p>
-    </div>`;
+    <div class="card"><h3 class="mb">Shopping list</h3>
+      ${s.shopping_list.length ? `<table class="table"><thead><tr><th>Replaces</th><th>Buy this part</th><th>From</th><th class="num">Cost</th></tr></thead>
+      <tbody>${s.shopping_list.map((i) => `<tr><td>Transistor ${esc(i.reference)}</td><td><b>${esc(i.part_number)}</b></td>
+        <td>${esc(i.supplier)}</td><td class="num">${usd(i.total_price)}</td></tr>`).join("")}
+        <tr class="total"><td colspan="3">Total</td><td class="num">${usd(s.total_price)}</td></tr></tbody></table>`
+        : `<p class="muted">No parts to buy.</p>`}
+    </div>
+    <p class="note">Recommendations are automatic. Before ordering in bulk, have an engineer confirm the parts against their datasheets.</p>`;
 }
