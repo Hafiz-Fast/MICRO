@@ -1,0 +1,202 @@
+# Eval-gated CI/CD for MICRO.
+#
+#   unit-tests ──────────────┐
+#   data-validation ─► eval-gate ─┴─► deploy (push to main only)
+#
+# Every pull request runs the unit tests, validates all datasets, and evaluates the detector named in
+# models/serving/deploy.json on a fixed DeepPCB test set against evaluation/production_benchmark.json.
+# If the candidate scores worse than production, eval-gate fails and deploy never runs.
+# Make these checks required on `main` (Settings -> Branches) so a failing PR cannot be merged.
+#
+# Repository secrets: DAGSHUB_USERNAME, DAGSHUB_TOKEN (DVC data + MLflow model registry on DagsHub).
+# Optional, to push the image to Amazon ECR: variables AWS_REGION and ECR_REPOSITORY, plus secrets
+# AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Without them, deploy builds and smoke-tests the image only.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.11"
+  TORCH_INDEX: https://download.pytorch.org/whl/cpu
+  MLFLOW_TRACKING_URI: https://dagshub.com/Hafiz-Fast/MICRO.mlflow
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+
+jobs:
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-api.txt
+      - name: Install dependencies
+        run: |
+          pip install --index-url "$TORCH_INDEX" torch torchvision
+          pip install -r requirements-api.txt httpx
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+  data-validation:
+    name: Data validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-api.txt
+      - name: Install dependencies
+        run: |
+          pip install --index-url "$TORCH_INDEX" torch torchvision
+          pip install Pillow numpy "dvc[s3]>=3.0"
+      - name: Pull DeepPCB from DagsHub (DVC)
+        env:
+          DAGSHUB_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+        run: |
+          if [ -z "$DAGSHUB_USERNAME" ] || [ -z "$DAGSHUB_TOKEN" ]; then
+            echo "::error::DAGSHUB_USERNAME / DAGSHUB_TOKEN secrets are missing, so the data cannot be validated."
+            exit 1
+          fi
+          dvc remote modify dagshub --local access_key_id "$DAGSHUB_USERNAME"
+          dvc remote modify dagshub --local secret_access_key "$DAGSHUB_TOKEN"
+          dvc pull data/raw/DeepPCB.dvc
+      - name: Validate datasets
+        run: >
+          python -m evaluation.validate_data --require-deeppcb
+          --report outputs/data_validation.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: data-validation-report
+          path: outputs/data_validation.json
+          if-no-files-found: ignore
+
+  eval-gate:
+    name: Model evaluation gate
+    needs: data-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-api.txt
+      - name: Install dependencies
+        run: |
+          pip install --index-url "$TORCH_INDEX" torch torchvision
+          pip install -r requirements-api.txt "dvc[s3]>=3.0"
+      - name: Pull DeepPCB from DagsHub (DVC)
+        env:
+          DAGSHUB_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+        run: |
+          if [ -z "$DAGSHUB_USERNAME" ] || [ -z "$DAGSHUB_TOKEN" ]; then
+            echo "::error::DAGSHUB_USERNAME / DAGSHUB_TOKEN secrets are missing, so the model cannot be gated."
+            exit 1
+          fi
+          dvc remote modify dagshub --local access_key_id "$DAGSHUB_USERNAME"
+          dvc remote modify dagshub --local secret_access_key "$DAGSHUB_TOKEN"
+          dvc pull data/raw/DeepPCB.dvc
+      - name: Cache the candidate model
+        uses: actions/cache@v4
+        with:
+          path: models/serving/cache
+          key: detector-${{ hashFiles('models/serving/deploy.json') }}
+      - name: Evaluate candidate against the production benchmark
+        env:
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+        run: python -m evaluation.eval_gate --report outputs/eval_gate/report.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-gate-report
+          path: outputs/eval_gate/report.json
+          if-no-files-found: ignore
+      - name: Hand the gated weights to the deploy job
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gated-detector
+          path: models/serving/cache/*.pt
+          retention-days: 3
+
+  deploy:
+    name: Build and deploy
+    needs: [unit-tests, data-validation, eval-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use exactly the weights that passed the gate
+        uses: actions/download-artifact@v4
+        with:
+          name: gated-detector
+          path: gated
+      - run: mv gated/*.pt models/serving/detector.pt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Pull example boards for the UI (DVC)
+        env:
+          DAGSHUB_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+        run: |
+          pip install "dvc[s3]>=3.0"
+          dvc remote modify dagshub --local access_key_id "$DAGSHUB_USERNAME"
+          dvc remote modify dagshub --local secret_access_key "$DAGSHUB_TOKEN"
+          dvc pull data/raw/DeepPCB.dvc
+      - name: Build image
+        run: docker build -f Dockerfile.api -t micro-app:${{ github.sha }} .
+      - name: Smoke test the container
+        run: |
+          docker run -d --name micro-app -p 8000:8000 micro-app:${{ github.sha }}
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:8000/api/health | grep -q '"detector_weights_present":true' && break
+            sleep 3
+          done
+          curl -fsS http://localhost:8000/ | grep -q "MICRO"
+          curl -fsS -X POST -F sample_index=0 http://localhost:8000/api/analyze -o analyze.json
+          python -c "import json; r = json.load(open('analyze.json')); i = r['inspection']; assert i['defects'] and i['explanation']['overlay_png'], 'no explanation'; print(len(i['defects']), 'defects explained')"
+      - name: Container logs
+        if: failure()
+        run: docker logs micro-app
+      - name: Configure AWS credentials
+        if: vars.AWS_REGION != '' && vars.ECR_REPOSITORY != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Push to Amazon ECR
+        if: vars.AWS_REGION != '' && vars.ECR_REPOSITORY != ''
+        run: |
+          REGISTRY=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          for tag in ${{ github.sha }} latest; do
+            docker tag micro-app:${{ github.sha }} "$REGISTRY/${{ vars.ECR_REPOSITORY }}:$tag"
+            docker push "$REGISTRY/${{ vars.ECR_REPOSITORY }}:$tag"
+          done
+          echo "Pushed $REGISTRY/${{ vars.ECR_REPOSITORY }}:${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"

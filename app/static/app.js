@@ -46,7 +46,7 @@ async function api(path, options = {}) {
 }
 
 /* ------------------------------------------------------------ screens */
-const state = { report: null, image: null, step: 0 };
+const state = { report: null, image: null, heat: null, step: 0 };
 
 function showScreen(name) {
   $$(".screen").forEach((s) => s.classList.toggle("active", s.id === `screen-${name}`));
@@ -109,6 +109,7 @@ async function analyze(form, imageBlob) {
   try {
     state.report = await api("/api/analyze", { method: "POST", body: form });
     state.image = image;
+    state.heat = null;
     goTo(0);
   } catch (error) {
     showScreen("start");
@@ -163,8 +164,12 @@ function renderInspection(root, report) {
           <p class="muted small">Each box is one fault, labelled with its number and type.
             <span class="key"><i style="background:${SEVERITY_COLOR.serious}"></i>serious</span>
             <span class="key"><i style="background:${SEVERITY_COLOR.minor}"></i>minor</span></p>
-          <label class="check small"><input id="show-labels" type="checkbox" checked> Show labels</label>
+          <div class="toggles">
+            ${r.explanation ? `<label class="check small"><input id="show-heat" type="checkbox"> Show what the AI looked at</label>` : ""}
+            <label class="check small"><input id="show-labels" type="checkbox" checked> Show labels</label>
+          </div>
         </div>
+        <div id="heat-legend" class="heat-legend" hidden><span>weak</span><i></i><span>strong evidence</span></div>
       </div>
       <div class="card">
         ${r.defects.length ? `<h3 class="mb">What we found</h3>
@@ -179,24 +184,83 @@ function renderInspection(root, report) {
         : `<p>Every track we checked looks healthy. You can continue to see the circuit and parts for this board.</p>`}
       </div>
     </div>
+    ${r.explanation && r.defects.length ? `
+    <div class="card explain">
+      <div class="row tight"><h3>Why the AI flagged each fault</h3><span class="pill info">Explainable AI</span></div>
+      <p class="muted small">${esc(r.explanation.how_to_read)} ${esc(r.explanation.confidence_note)}</p>
+      <div class="evidence-grid">${r.defects.map((d) => `
+        <figure class="evidence" data-number="${d.number}">
+          <div class="evidence-pics"><canvas data-crop="${d.number}" data-heat="0" title="Photo"></canvas>
+            <canvas data-crop="${d.number}" data-heat="1" title="What the AI looked at"></canvas></div>
+          <figcaption>
+            <div class="row tight"><strong>${d.number}. ${esc(d.name)}</strong>
+              <span class="pill ${d.severity === "serious" ? "bad" : "warn"}">${d.severity}</span></div>
+            <div class="conf" title="Confidence ${d.confidence}%"><i style="width:${d.confidence}%"></i></div>
+            <p class="small">${d.confidence}% confident${d.saliency ? `. The AI's evidence covers ${d.saliency.evidence_area}% of the box` : ""}.</p>
+          </figcaption>
+        </figure>`).join("")}</div>
+    </div>` : ""}
     ${technical("Technical details", `
       <p class="small">Detector: ${esc(report.technical.detector.architecture)} (model version ${esc(report.technical.detector.source?.version ?? "?")}),
-        confidence threshold ${report.technical.score_threshold}, ran in ${r.seconds} s.</p>
-      <div class="table-wrap"><table class="table compact"><thead><tr><th>#</th><th>Class</th><th class="num">Confidence</th><th>Box (x1, y1, x2, y2)</th></tr></thead>
-      <tbody>${r.defects.map((d) => `<tr><td>${d.number}</td><td>${esc(d.type)}</td><td class="num">${d.confidence}%</td>
+        confidence threshold ${report.technical.score_threshold}, ran in ${r.seconds} s.
+        ${r.explanation ? `Explanation method: ${esc(r.explanation.method)}.` : ""}</p>
+      <div class="table-wrap"><table class="table compact"><thead><tr><th>#</th><th>Class</th><th class="num">Confidence</th>
+        <th class="num">Evidence area</th><th>Peak (x, y)</th><th>Box (x1, y1, x2, y2)</th></tr></thead>
+      <tbody>${r.defects.map((d) => `<tr><td>${d.number}</td><td>${esc(d.type)}</td><td class="num">${(d.confidence_exact * 100).toFixed(1)}%</td>
+        <td class="num">${d.saliency ? `${d.saliency.evidence_area}%` : "—"}</td><td class="mono">${d.saliency ? d.saliency.peak.join(", ") : "—"}</td>
         <td class="mono">${d.box.map(Math.round).join(", ")}</td></tr>`).join("")}</tbody></table></div>`)}`;
 
   const canvas = $("#canvas");
-  const redraw = (highlight = null) => drawDefects(canvas, state.image, r.defects, $("#show-labels").checked, highlight);
+  const heatToggle = $("#show-heat");
+  const redraw = (highlight = null) => drawDefects(canvas, state.image, r.defects, $("#show-labels").checked, highlight,
+    heatToggle?.checked ? state.heat : null);
   redraw();
   $("#show-labels").addEventListener("change", () => redraw());
+  heatToggle?.addEventListener("change", () => { $("#heat-legend").hidden = !heatToggle.checked; redraw(); });
+  if (r.explanation) {
+    loadHeat(r.explanation.overlay_png).then((heat) => {
+      $$("canvas[data-crop]", root).forEach((c) =>
+        drawCrop(c, state.image, heat, r.defects[Number(c.dataset.crop) - 1], c.dataset.heat === "1"));
+      if (heatToggle?.checked) redraw();
+    });
+    $$(".evidence", root).forEach((fig) => {
+      const d = r.defects[Number(fig.dataset.number) - 1];
+      fig.addEventListener("mouseenter", () => drawDefects(canvas, state.image, [d], true, null, state.heat));
+      fig.addEventListener("mouseleave", () => redraw());
+    });
+  }
   $$(".defect-list li").forEach((li) => {
     li.addEventListener("mouseenter", () => redraw(li.dataset.type));
     li.addEventListener("mouseleave", () => redraw());
   });
 }
 
-function drawDefects(canvas, image, defects, showLabels = true, highlight = null) {
+/* Saliency overlay: a transparent PNG from the server, the same size as the photo. */
+async function loadHeat(dataUrl) {
+  const blob = await fetch(dataUrl).then((res) => res.blob());
+  state.heat = await createImageBitmap(blob);
+  return state.heat;
+}
+
+function drawCrop(canvas, image, heat, defect, withHeat) {
+  const [x1, y1, x2, y2] = defect.box;
+  // Square window around the box with some context, so the fault is visible next to its tracks.
+  const side = Math.min(Math.max(image.width, image.height), Math.max(x2 - x1, y2 - y1) * 2.2 + 24);
+  const sx = Math.max(0, Math.min(image.width - side, (x1 + x2) / 2 - side / 2));
+  const sy = Math.max(0, Math.min(image.height - side, (y1 + y2) / 2 - side / 2));
+  const size = 160;
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(image, sx, sy, side, side, 0, 0, size, size);
+  if (withHeat && heat) ctx.drawImage(heat, sx, sy, side, side, 0, 0, size, size);
+  const k = size / side;
+  ctx.strokeStyle = SEVERITY_COLOR[defect.severity];
+  ctx.lineWidth = 2;
+  ctx.strokeRect((x1 - sx) * k, (y1 - sy) * k, (x2 - x1) * k, (y2 - y1) * k);
+}
+
+function drawDefects(canvas, image, defects, showLabels = true, highlight = null, heat = null) {
   const ctx = canvas.getContext("2d");
   // Draw at 2x so labels stay sharp when the photo is shown large.
   const k = Math.max(1, Math.round(1280 / Math.max(image.width, image.height)));
@@ -204,6 +268,7 @@ function drawDefects(canvas, image, defects, showLabels = true, highlight = null
   canvas.height = image.height * k;
   ctx.scale(k, k);
   ctx.drawImage(image, 0, 0);
+  if (heat) ctx.drawImage(heat, 0, 0, image.width, image.height);
   const s = Math.max(1, image.width / 640);
   ctx.font = `700 ${11 * s}px system-ui, sans-serif`;
   ctx.textBaseline = "middle";

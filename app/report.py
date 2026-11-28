@@ -89,7 +89,8 @@ def _inspection(detection):
     for number, d in enumerate(sorted(detection["detections"], key=lambda d: -d["score"]), 1):
         name, severity, meaning = DEFECT_GUIDE.get(d["class_name"], (d["class_name"], "minor", ""))
         defects.append({"number": number, "box": d["box"], "type": d["class_name"], "name": name,
-                        "severity": severity, "meaning": meaning, "confidence": round(d["score"] * 100)})
+                        "severity": severity, "meaning": meaning, "confidence": round(d["score"] * 100),
+                        "confidence_exact": d["score"], "saliency": d.get("saliency")})
 
     groups = {}
     for d in defects:
@@ -116,6 +117,21 @@ def _inspection(detection):
         "groups": sorted(groups.values(), key=lambda g: (g["severity"] != "serious", -g["count"])),
         "image": detection["image"],
         "seconds": round(detection["inference_ms"] / 1000, 1),
+        "explanation": _explanation(detection.get("explanation")),
+    }
+
+
+def _explanation(saliency):
+    if not saliency:
+        return None
+    return {
+        "overlay_png": saliency["overlay_png"],
+        "method": saliency["method"],
+        "how_to_read": "The glow shows which pixels made the AI decide there is a fault. Red means strong evidence "
+                       "and blue means weak evidence. A glow sitting on the copper fault itself means the AI is "
+                       "looking at the right thing, not guessing from the background.",
+        "confidence_note": "Confidence is how sure the AI is that the box contains that type of fault (0-100%). "
+                           "We only show faults above the threshold below.",
     }
 
 
@@ -355,10 +371,10 @@ def _quotes_info():
 
 # ---------------------------------------------------------------- pipeline
 
-def analyze_board(image_bytes, filename, detector, score_threshold=None):
+def analyze_board(image_bytes, filename, detector, score_threshold=None, explain=True):
     """Run the whole pipeline on one photo and return every step's result, ready to display."""
     threshold = score_threshold if score_threshold is not None else detector.info()["default_score_threshold"]
-    detection = detector.predict(image_bytes, threshold)
+    detection = detector.predict(image_bytes, threshold, explain=explain)
 
     with tempfile.TemporaryDirectory(prefix="micro-analyze-") as work:
         work = Path(work)

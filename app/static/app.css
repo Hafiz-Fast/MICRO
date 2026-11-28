@@ -337,3 +337,20 @@ details.info ul { padding-left: 20px; display: grid; gap: 4px; }
 .soft-box p { margin-top: 0; }
 .facts > div[style*="--k"] { border-top: 3px solid var(--k); }
 .facts > div[style*="--k"] strong { color: var(--k); }
+
+/* Step 1 explanations (saliency map + confidence) */
+.toggles { display: flex; gap: 16px; flex-wrap: wrap; }
+.heat-legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.heat-legend i { flex: 0 0 140px; height: 8px; border-radius: 4px;
+  background: linear-gradient(90deg, rgb(30, 60, 200), rgb(0, 200, 230), rgb(250, 220, 40), rgb(230, 40, 40)); }
+.pill.info { background: var(--accent-soft); color: var(--accent); }
+.card.explain { margin-top: 20px; }
+.evidence-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; margin-top: 12px; }
+.evidence { margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: 10px; transition: border-color .15s; }
+.evidence:hover { border-color: var(--accent); }
+.evidence-pics { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.evidence-pics canvas { width: 100%; height: auto; aspect-ratio: 1; border-radius: 6px; background: #fff; display: block; }
+.evidence figcaption { margin-top: 8px; }
+.evidence figcaption p { margin: 4px 0 0; }
+.conf { height: 6px; border-radius: 3px; background: var(--line); margin-top: 8px; overflow: hidden; }
+.conf i { display: block; height: 100%; background: var(--accent); }

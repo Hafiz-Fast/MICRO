@@ -63,6 +63,16 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(len(item["box"]), 4)
             self.assertGreaterEqual(item["score"], 0.0)
 
+    def test_detect_can_explain(self):
+        response = self.client.post("/api/detect", files={"image": ("board.png", png_bytes(), "image/png")},
+                                    data={"score_threshold": "0.0", "explain": "true"})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertIn("explanation", result)
+        if result["detections"]:
+            self.assertTrue(result["explanation"]["overlay_png"].startswith("data:image/png;base64,"))
+            self.assertTrue(all("saliency" in d for d in result["detections"]))
+
     def test_detect_rejects_bad_input(self):
         not_image = self.client.post("/api/detect", files={"image": ("a.txt", b"hello", "text/plain")})
         self.assertEqual(not_image.status_code, 422)
@@ -134,6 +144,11 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(bought)
         self.assertAlmostEqual(report["summary"]["total_price"], sum(p["total_price"] for p in bought), places=2)
         self.assertNotIn("_path", response.text)
+        # Every defect carries a confidence score; the saliency map exists whenever there are defects.
+        inspection = report["inspection"]
+        self.assertTrue(all(0 <= d["confidence"] <= 100 for d in inspection["defects"]))
+        if inspection["defects"]:
+            self.assertTrue(inspection["explanation"]["overlay_png"].startswith("data:image/png"))
 
     def test_analyze_needs_a_photo(self):
         self.assertEqual(self.client.post("/api/analyze").status_code, 422)

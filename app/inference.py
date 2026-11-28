@@ -1,4 +1,4 @@
-"""Module 1 serving: load the exported Faster R-CNN detector and run it on one image."""
+﻿"""Module 1 serving: load the exported Faster R-CNN detector and run it on one image."""
 
 import io
 import os
@@ -10,6 +10,7 @@ import torch
 from PIL import Image, UnidentifiedImageError
 from torchvision.transforms.functional import to_tensor
 
+from app.explain import describe, detect_and_explain
 from app.export_model import DEFAULT_WEIGHTS_PATH
 from models.detector import architecture_label, build_detector
 from preprocessing.dataset import CLASS_NAMES, enhance_image
@@ -58,6 +59,17 @@ class Detector:
             self._model = model.to(self.device).eval()
             self._meta = {key: value for key, value in payload.items() if key != "model"}
 
+    @property
+    def model(self):
+        """The loaded torch model (loads the weights on first use)."""
+        self.load()
+        return self._model
+
+    @property
+    def meta(self):
+        self.load()
+        return self._meta
+
     def info(self):
         if self._model is None and not self.available:
             return {"loaded": False, "weights_path": str(self.weights_path)}
@@ -74,7 +86,8 @@ class Detector:
             "source": meta.get("source", {}),
         }
 
-    def predict(self, image_bytes, score_threshold=0.5):
+    def predict(self, image_bytes, score_threshold=0.5, explain=False):
+        """Detect defects; with explain=True also return a LayerCAM saliency map (see app/explain.py)."""
         try:
             with Image.open(io.BytesIO(image_bytes)) as source:
                 if source.width * source.height > MAX_IMAGE_PIXELS:
@@ -86,8 +99,14 @@ class Detector:
         self.load()
         tensor = to_tensor(enhance_image(image)).to(self.device)
         started = time.perf_counter()
-        with self._lock, torch.inference_mode():
-            output = self._model([tensor])[0]
+        heat = None
+        with self._lock:
+            if explain:
+                output, heat = detect_and_explain(
+                    self._model, tensor, lambda scores: torch.where(scores >= score_threshold)[0])
+            else:
+                with torch.inference_mode():
+                    output = self._model([tensor])[0]
         elapsed_ms = (time.perf_counter() - started) * 1000
 
         detections = []
@@ -104,7 +123,7 @@ class Detector:
         counts = {}
         for item in detections:
             counts[item["class_name"]] = counts.get(item["class_name"], 0) + 1
-        return {
+        result = {
             "image": {"width": image.width, "height": image.height},
             "score_threshold": score_threshold,
             "detection_count": len(detections),
@@ -112,3 +131,6 @@ class Detector:
             "detections": detections,
             "inference_ms": round(elapsed_ms, 1),
         }
+        if explain:
+            result["explanation"] = describe(heat, detections) if heat is not None else None
+        return result

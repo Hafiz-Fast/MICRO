@@ -1,0 +1,5 @@
+{
+  "comment": "The detector this branch deploys. Changing the version starts the model evaluation gate in CI against evaluation/production_benchmark.json.",
+  "registered_model": "DeepPCB-FasterRCNN-Detector",
+  "version": "4"
+}

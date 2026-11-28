@@ -64,3 +64,8 @@ mlartifacts/
 mlflow.db
 
 
+
+# Local secrets (DagsHub tokens etc.); .env.example is the committed template
+.env
+.env.*
+!.env.example

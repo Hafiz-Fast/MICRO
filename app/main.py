@@ -3,7 +3,8 @@
     uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 One photo POST /api/analyze                       runs Modules 1-4 in order (what the UI uses)
-Module 1  POST /api/detect                       PCB defect detection (Faster R-CNN)
+Module 1  POST /api/detect                       PCB defect detection (Faster R-CNN), explain=true adds
+                                                 a LayerCAM saliency map next to the confidence scores
 Module 2  GET  /api/designs/{id}/circuit         BOM + KiCad netlist circuit map
 Module 3  POST /api/designs/{id}/recommendations MOSFET replacement filtering
 Module 4  POST /api/designs/{id}/ranking         supplier cost/performance ranking
@@ -144,8 +145,10 @@ def model_info():
 # ---------------------------------------------------------------- whole pipeline
 
 @app.post("/api/analyze")
-async def analyze(image: Optional[UploadFile] = File(None), sample_index: Optional[int] = Form(None)):
-    """Check one board photo: defects, circuit, replacement parts and where to buy them."""
+async def analyze(image: Optional[UploadFile] = File(None), sample_index: Optional[int] = Form(None),
+                  explain: bool = Form(True)):
+    """Check one board photo: defects (with confidence scores and a saliency map), circuit,
+    replacement parts and where to buy them."""
     if image is not None:
         data, filename = await _read_limited(image, MAX_IMAGE_BYTES, "Image"), image.filename
     elif sample_index is not None:
@@ -154,7 +157,7 @@ async def analyze(image: Optional[UploadFile] = File(None), sample_index: Option
     else:
         raise HTTPException(422, "Send a board photo or pick an example")
     try:
-        return await run_in_threadpool(analyze_board, data, filename, detector)
+        return await run_in_threadpool(analyze_board, data, filename, detector, explain=explain)
     except DetectorUnavailable as error:
         raise HTTPException(503, str(error)) from error
     except ValueError as error:
@@ -165,10 +168,12 @@ async def analyze(image: Optional[UploadFile] = File(None), sample_index: Option
 
 @app.post("/api/detect")
 async def detect(image: UploadFile = File(...),
-                 score_threshold: float = Form(0.5, ge=0.0, le=1.0)):
+                 score_threshold: float = Form(0.5, ge=0.0, le=1.0),
+                 explain: bool = Form(False, description="Add a LayerCAM saliency map (PNG overlay) "
+                                                         "and per-detection evidence")):
     data = await _read_limited(image, MAX_IMAGE_BYTES, "Image")
     try:
-        result = await run_in_threadpool(detector.predict, data, score_threshold)
+        result = await run_in_threadpool(detector.predict, data, score_threshold, explain)
     except DetectorUnavailable as error:
         raise HTTPException(503, str(error)) from error
     except ValueError as error:
