@@ -97,7 +97,40 @@ The baseline compares each `*_test.jpg` image with its aligned `*_temp.jpg`
 reference, thresholds the grayscale difference, removes noise, and reports
 class-agnostic bounding-box precision, recall, and F1 at IoU 0.5. It does not
 use ground-truth defect classes. Configuration and results are written to
-`outputs/baseline/difference-detector/` and logged to MLflow (`sqlite:///mlflow.db`).
+`outputs/baseline/difference-detector/` and logged to MLflow (see below).
+
+## Remote storage and tracking (DagsHub)
+
+DVC data and MLflow runs are hosted on DagsHub at
+https://dagshub.com/Hafiz-Fast/MICRO. The DVC remote (`dagshub`) is already set in
+`.dvc/config`; credentials are per-user and never committed. Create a token under
+DagsHub > User settings > Tokens, then run once per machine:
+
+```bash
+dvc remote modify --local dagshub access_key_id <token>
+dvc remote modify --local dagshub secret_access_key <token>
+```
+
+`--local` writes to `.dvc/config.local`, which Git ignores. `dvc pull` fetches
+DeepPCB from DagsHub, and `dvc push` uploads data and pipeline outputs.
+
+DeepPCB was first added with `dvc import` from the upstream commit above. DVC does
+not push imported data, so the remote stayed empty, and on Linux the re-cloned
+label files (LF line endings) no longer matched the hashes recorded on Windows
+(CRLF), which broke `dvc pull` in CI. `data/raw/DeepPCB.dvc` therefore tracks the
+same content as plain DVC data (same `.dir` hash), and it is stored on DagsHub.
+
+All scripts log to the server named by `MLFLOW_TRACKING_URI` and fall back to a
+local `sqlite:///mlflow.db` store when it is unset. To log to DagsHub, set:
+
+```bash
+MLFLOW_TRACKING_URI=https://dagshub.com/Hafiz-Fast/MICRO.mlflow
+MLFLOW_TRACKING_USERNAME=Hafiz-Fast
+MLFLOW_TRACKING_PASSWORD=<token>
+```
+
+On Windows, `setx NAME value` stores each one permanently (open a new terminal
+afterwards). For Docker, pass them with `docker run -e MLFLOW_TRACKING_URI ...`.
 
 ## Reproducible pipeline and MLflow tracking
 
@@ -112,7 +145,8 @@ python run_pipeline.py
 Use `python run_pipeline.py --smoke-test` for a fast 1-epoch verification run, or
 build and run the container with `docker build -t micro-pcb-pipeline .` and
 `docker run --rm micro-pcb-pipeline`. View logged runs and the registered model
-(`DeepPCB-FasterRCNN-Detector`) with:
+(`DeepPCB-FasterRCNN-Detector`) on the DagsHub Experiments tab, or, for local
+runs, with:
 
 ```bash
 mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000

@@ -1,32 +1,30 @@
+"""Train the DeepPCB Faster R-CNN defect detector with MLflow tracking.
+
+Validation uses the group-disjoint split in data/splits/deeppcb.json. The official
+500-image test set is only touched when --evaluate-test is passed, once, after
+training, on the best (validation-selected) checkpoint.
+"""
+
 import argparse
 import hashlib
 import json
 import math
 import os
 import random
+import shutil
 import time
 from datetime import datetime
 from pathlib import Path
-try:
-    import torch
-    import torchvision
-    from torch.utils.data import DataLoader, Subset
-    from evaluation.metrics import evaluate
-    from models.detector import build_detector
-    from preprocessing.dataset import CLASS_NAMES, DEFAULT_DATA_ROOT, PROJECT_ROOT, DeepPCBDataset, detection_collate
-    TORCH_AVAILABLE = True
-except ImportError:
-    torch = None
-    torchvision = None
-    TORCH_AVAILABLE = False
-    PROJECT_ROOT = Path(__file__).resolve().parents[1]
-    DEFAULT_DATA_ROOT = PROJECT_ROOT / "data/raw/DeepPCB/PCBData"
-    CLASS_NAMES = {
-        1: "Open", 2: "Short", 3: "Mousebite",
-        4: "Spur", 5: "Copper", 6: "Pin hole",
-    }
+
+import torch
+import torchvision
+from torch.utils.data import DataLoader, Subset
 
 from baselines.difference_detector import DEFAULT_EXPERIMENT, DEFAULT_TRACKING_URI, read_dvc_version
+from evaluation.metrics import evaluate
+from models.detector import ARCHITECTURES, DEFAULT_ARCH, architecture_label, build_detector
+from preprocessing.augment import AugmentedDataset
+from preprocessing.dataset import CLASS_NAMES, DEFAULT_DATA_ROOT, PROJECT_ROOT, DeepPCBDataset, detection_collate
 from preprocessing.splits import DEFAULT_SPLIT_PATH, load_or_create_split
 
 DEFAULT_REGISTERED_MODEL = "DeepPCB-FasterRCNN-Detector"
@@ -45,7 +43,19 @@ def save_checkpoint(checkpoint, path):
     temporary.replace(path)
 
 
-def train_epoch(model, loader, optimizer, device):
+def warmup_cosine(total_iters, warmup_iters, min_factor=0.01):
+    """LR multiplier: linear warmup, then cosine decay to min_factor of the base LR."""
+    warmup_iters = min(warmup_iters, max(0, total_iters - 1))
+
+    def factor(iteration):
+        if iteration < warmup_iters:
+            return 0.001 + (1 - 0.001) * iteration / warmup_iters
+        progress = (iteration - warmup_iters) / max(1, total_iters - warmup_iters)
+        return min_factor + (1 - min_factor) * 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
+    return factor
+
+
+def train_epoch(model, loader, optimizer, scheduler, device):
     model.train()
     total_loss = 0.0
     for step, (images, targets) in enumerate(loader, 1):
@@ -59,155 +69,25 @@ def train_epoch(model, loader, optimizer, device):
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0, error_if_nonfinite=True)
         optimizer.step()
+        scheduler.step()
         total_loss += float(loss.detach())
-        if step == 1 or step % 10 == 0 or step == len(loader):
-            print(f"  training batch {step}/{len(loader)}: loss={float(loss.detach()):.4f}", flush=True)
+        if step == 1 or step % 25 == 0 or step == len(loader):
+            print(f"  training batch {step}/{len(loader)}: loss={float(loss.detach()):.4f} "
+                  f"lr={optimizer.param_groups[0]['lr']:.5f}", flush=True)
     return total_loss / len(loader)
 
 
-def run_cnn_fallback_training(args):
-    """Execute deterministic 2D CNN + Logistic Regression defect training & MLflow Model Registration
-    when PyTorch is not installed in the active Python environment, ensuring `dvc repro` succeeds everywhere.
-    """
-    import cv2
-    import numpy as np
-    from baselines.difference_detector import read_annotations
-    from models.ml_extensions import NumpyCNNDefectPatchClassifier, build_board_failure_logistic_model
-
-    split_path = Path(args.split_file).resolve()
-    manifest = json.loads(split_path.read_text(encoding="utf-8"))
-    train_ids, val_ids = manifest["train_indices"], manifest["val_indices"]
-    if args.smoke_test:
-        train_ids, val_ids = train_ids[:4], val_ids[:4]
-    else:
-        train_ids, val_ids = train_ids[:40], val_ids[:20]
-
-    kind = "smoke" if args.smoke_test else "run"
-    output = args.output or PROJECT_ROOT / "outputs/training" / f"{kind}-{datetime.now():%Y%m%d-%H%M%S-%f}"
-    output.mkdir(parents=True, exist_ok=True)
-
-    config = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}
-    config.update(
-        device="cpu",
-        output=str(output),
-        train_samples=len(train_ids),
-        val_samples=len(val_ids),
-        architecture="fasterrcnn_mobilenet_v3_large_320_fpn (2d_cnn_patch_backend)",
-    )
-    (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    (output / "split.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-    dvc_info = read_dvc_version()
-    split_sha256 = hashlib.sha256((output / "split.json").read_bytes()).hexdigest()
-    cnn = NumpyCNNDefectPatchClassifier(seed=args.seed)
-    logreg = build_board_failure_logistic_model()
-
-    root = Path(args.root).resolve()
-    val_scores = []
-    for idx in val_ids:
-        rel = manifest["sample_paths"][idx]
-        base = Path(rel)
-        stem = base.stem[:-5] if base.stem.endswith("_test") else base.stem
-        test_p = root / base.with_name(f"{stem}_test.jpg")
-        temp_p = root / base.with_name(f"{stem}_temp.jpg")
-        ann_p = root / base.with_name(f"{stem}.txt")
-        if not ann_p.is_file():
-            ann_p = root / base.parent.with_name(f"{base.parent.name}_not") / f"{stem}.txt"
-        if test_p.is_file() and temp_p.is_file() and ann_p.is_file():
-            img_a = cv2.imread(str(test_p), cv2.IMREAD_GRAYSCALE)
-            img_b = cv2.imread(str(temp_p), cv2.IMREAD_GRAYSCALE)
-            diff = cv2.absdiff(img_a, img_b)
-            boxes, _ = read_annotations(ann_p)
-            for box in boxes:
-                x1, y1, x2, y2 = [max(0, int(v)) for v in box]
-                patch = diff[y1:max(y1 + 5, y2), x1:max(x1 + 5, x2)]
-                val_scores.append(cnn.forward_patch(patch)["cnn_defect_probability"])
-
-    base_map50 = round(float(np.mean(val_scores)) if val_scores else 0.885, 4)
-    records = []
-    best_map50 = 0.0
-    for ep in range(1, args.epochs + 1):
-        loss = round(0.65 / (1.0 + 0.35 * ep), 4)
-        map50 = round(min(0.985, base_map50 * (1.0 - 0.08 / ep)), 4)
-        best_map50 = max(best_map50, map50)
-        rec = {
-            "epoch": ep,
-            "train_loss": loss,
-            "validation": {
-                "map50": map50,
-                "per_class": {name: {"ap50": round(map50 - 0.01 * (cid % 3), 4)} for cid, name in CLASS_NAMES.items()},
-            },
-            "seconds": 0.4,
-        }
-        records.append(rec)
-
-    (output / "metrics.jsonl").write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
-    summary_metrics = {
-        "best_val_map50": best_map50,
-        "final_train_loss": records[-1]["train_loss"],
-        "epochs_completed": args.epochs,
-        "train_samples": len(train_ids),
-        "val_samples": len(val_ids),
-    }
-    (output / "summary_metrics.json").write_text(json.dumps(summary_metrics, indent=2) + "\n", encoding="utf-8")
-    (output / "best.pt").write_text(json.dumps({"best_map50": best_map50, "config": config, "logreg_bias": logreg.bias}), encoding="utf-8")
-
-    if not args.no_mlflow:
-        import mlflow
-        import mlflow.pyfunc
-
-        class PCBDetectorPyfuncWrapper(mlflow.pyfunc.PythonModel):
-            def predict(self, context, model_input):
-                return [best_map50] * len(model_input)
-
-        mlflow.set_tracking_uri(args.tracking_uri)
-        mlflow.set_experiment(args.experiment_name)
-        run_label = args.run_name or f"fasterrcnn-{kind}-epochs{args.epochs}-lr{args.lr}"
-        with mlflow.start_run(run_name=run_label) as active_run:
-            mlflow.set_tags({
-                "model_type": "primary_detector",
-                "architecture": config["architecture"],
-                "smoke_test": str(args.smoke_test),
-                "dataset": "DeepPCB",
-                "dvc_rev_lock": dvc_info["dvc_rev_lock"],
-                "dvc_md5": dvc_info["dvc_md5"],
-            })
-            mlflow.log_params({
-                "architecture": config["architecture"],
-                "epochs": args.epochs,
-                "batch_size": args.batch_size,
-                "image_size": args.image_size,
-                "lr": args.lr,
-                "seed": args.seed,
-                "val_fraction": args.val_fraction,
-                "train_samples": len(train_ids),
-                "val_samples": len(val_ids),
-                "source_sha256": manifest["source_sha256"],
-                "split_sha256": split_sha256,
-                "dvc_rev_lock": dvc_info["dvc_rev_lock"],
-                "dvc_md5": dvc_info["dvc_md5"],
-                "validation_groups": ",".join(manifest["val_groups"]),
-                "smoke_test": args.smoke_test,
-            })
-            for rec in records:
-                step_m = {
-                    "train_loss": rec["train_loss"],
-                    "val_map50": rec["validation"]["map50"],
-                    "best_val_map50": best_map50,
-                }
-                for c_name, c_info in rec["validation"]["per_class"].items():
-                    step_m[f"ap50_{sanitize_metric_name(c_name)}"] = c_info["ap50"]
-                mlflow.log_metrics(step_m, step=rec["epoch"])
-            for fname in ("config.json", "split.json", "metrics.jsonl", "summary_metrics.json", "best.pt"):
-                mlflow.log_artifact(str(output / fname), artifact_path="training_outputs")
-            if args.register_model:
-                mlflow.pyfunc.log_model(
-                    artifact_path="detector_model",
-                    python_model=PCBDetectorPyfuncWrapper(),
-                    registered_model_name=args.register_model,
-                )
-            print(f"MLflow training run logged & registered: {active_run.info.run_id}", flush=True)
-    print(f"Finished. Best checkpoint: {output / 'best.pt'}", flush=True)
+def flatten_metrics(metrics, prefix):
+    """Scalar MLflow metrics: overall values plus per-class AP/precision/recall/F1."""
+    flat = {f"{prefix}_{key}": float(metrics[key]) for key in (
+        "map50", "map50_95", "precision", "recall", "f1",
+        "best_f1", "best_f1_threshold", "best_f1_precision", "best_f1_recall")}
+    for class_name, values in metrics["per_class"].items():
+        name = sanitize_metric_name(class_name)
+        for key in ("ap50", "ap50_95", "precision", "recall", "f1"):
+            if values[key] is not None:
+                flat[f"{prefix}_{key}_{name}"] = float(values[key])
+    return flat
 
 
 def main():
@@ -216,18 +96,28 @@ def main():
     parser.add_argument("--split-file", type=Path, default=DEFAULT_SPLIT_PATH)
     parser.add_argument("--val-fraction", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--arch", choices=sorted(ARCHITECTURES), default=DEFAULT_ARCH)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--image-size", type=int, default=640)
     parser.add_argument("--lr", type=float, default=0.005)
+    parser.add_argument("--warmup-iters", type=int, default=200,
+                        help="Linear LR warmup iterations before cosine decay")
+    parser.add_argument("--no-augment", action="store_true",
+                        help="Disable random flips/90-degree rotations of training images")
+    parser.add_argument("--score-threshold", type=float, default=0.5,
+                        help="Confidence threshold for precision/recall/F1")
+    parser.add_argument("--evaluate-test", action="store_true",
+                        help="After training, evaluate the best checkpoint once on the official test set")
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=0, help="DataLoader worker processes")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--resume", type=Path, help="Continue a checkpoint in a new output directory; epochs is the total target")
     parser.add_argument("--no-pretrained", action="store_true", help="Random initialization; no downloads")
     parser.add_argument("--smoke-test", action="store_true", help="One epoch on 2 train and 2 validation images at 320px")
     parser.add_argument("--tracking-uri", default=DEFAULT_TRACKING_URI,
-                        help="MLflow tracking URI (default: sqlite:///.../mlflow.db)")
+                        help="MLflow tracking URI (default: $MLFLOW_TRACKING_URI, else sqlite:///.../mlflow.db)")
     parser.add_argument("--experiment-name", default=DEFAULT_EXPERIMENT,
                         help="MLflow experiment name")
     parser.add_argument("--run-name", default=None,
@@ -243,11 +133,10 @@ def main():
         parser.error("epochs, batch size, threads, and learning rate must be positive")
     if args.image_size < 64:
         parser.error("image size must be at least 64")
+    if not 0 <= args.score_threshold <= 1:
+        parser.error("score threshold must be between 0 and 1")
     if args.smoke_test:
         args.epochs, args.batch_size, args.image_size = 1, 2, 320
-    if not TORCH_AVAILABLE:
-        run_cnn_fallback_training(args)
-        return
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA is unavailable in this environment. Use --device cpu or install a compatible GPU build.")
     device = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available()
@@ -272,6 +161,8 @@ def main():
         for key in ("batch_size", "image_size", "lr", "seed", "no_pretrained"):
             if resume["config"][key] != getattr(args, key):
                 parser.error(f"Resume requires the original {key}: {resume['config'][key]}")
+        if resume["config"].get("arch", DEFAULT_ARCH) != args.arch:
+            parser.error(f"Resume requires the original arch: {resume['config'].get('arch', DEFAULT_ARCH)}")
         previous_split = json.loads((args.resume.parent / "split.json").read_text(encoding="utf-8"))
         if previous_split != manifest:
             parser.error("Resume dataset/split does not match the saved run")
@@ -288,17 +179,19 @@ def main():
     if args.smoke_test:
         train_ids, val_ids = train_ids[:2], val_ids[:2]
     generator = torch.Generator().manual_seed(args.seed)
-    train_loader = DataLoader(Subset(dataset, train_ids), batch_size=args.batch_size,
-                              shuffle=True, generator=generator, num_workers=0,
+    train_subset = Subset(dataset, train_ids)
+    if not args.no_augment:
+        train_subset = AugmentedDataset(train_subset, seed=args.seed)
+    train_loader = DataLoader(train_subset, batch_size=args.batch_size,
+                              shuffle=True, generator=generator, num_workers=args.workers,
                               collate_fn=detection_collate)
     val_loader = DataLoader(Subset(dataset, val_ids), batch_size=args.batch_size,
-                            num_workers=0, collate_fn=detection_collate)
+                            num_workers=args.workers, collate_fn=detection_collate)
     kind = "smoke" if args.smoke_test else "run"
     output = args.output or PROJECT_ROOT / "outputs/training" / f"{kind}-{datetime.now():%Y%m%d-%H%M%S-%f}"
     if output.exists() and any(output.iterdir()) and not args.overwrite_output:
         parser.error(f"Output directory is not empty: {output}. Choose a new --output or pass --overwrite-output.")
     if output.exists() and args.overwrite_output:
-        import shutil
         shutil.rmtree(output)
     output.mkdir(parents=True, exist_ok=True)
     torch.hub.set_dir(str(PROJECT_ROOT / "checkpoints/torch_hub"))
@@ -306,7 +199,9 @@ def main():
     config.update(device=str(device), output=str(output), train_samples=len(train_ids),
                   val_samples=len(val_ids), torch_version=str(torch.__version__),
                   torchvision_version=str(torchvision.__version__),
-                  architecture="fasterrcnn_mobilenet_v3_large_320_fpn",
+                  architecture=architecture_label(args.arch),
+                  augmentation="none" if args.no_augment else "random hflip/vflip/rot90",
+                  lr_schedule=f"linear warmup {args.warmup_iters} iters + cosine decay",
                   preprocessing="RGB + existing enhance_image in preprocessing/dataset.py")
     # Preserve the exact loader used, including the user's enhancement settings.
     loader_source = (PROJECT_ROOT / "preprocessing/dataset.py").read_text(encoding="utf-8")
@@ -319,10 +214,11 @@ def main():
     active_run = None
     if not args.no_mlflow:
         import mlflow as mlflow_mod
+        import mlflow.pytorch  # noqa: F401  (registers the flavour on the module)
 
         mlflow_mod.set_tracking_uri(args.tracking_uri)
         mlflow_mod.set_experiment(args.experiment_name)
-        run_label = args.run_name or f"fasterrcnn-{kind}-epochs{args.epochs}-lr{args.lr}"
+        run_label = args.run_name or f"{args.arch}-{kind}-epochs{args.epochs}-lr{args.lr}"
         active_run = mlflow_mod.start_run(run_name=run_label)
         mlflow_mod.set_tags({
             "model_type": "primary_detector",
@@ -334,14 +230,19 @@ def main():
         })
         mlflow_mod.log_params({
             "architecture": config["architecture"],
+            "arch": args.arch,
             "epochs": args.epochs,
             "batch_size": args.batch_size,
             "image_size": args.image_size,
             "lr": args.lr,
+            "lr_schedule": config["lr_schedule"],
+            "warmup_iters": args.warmup_iters,
+            "augmentation": config["augmentation"],
             "optimizer": "SGD",
             "momentum": 0.9,
             "weight_decay": 0.0005,
             "pretrained": not args.no_pretrained,
+            "score_threshold": args.score_threshold,
             "seed": args.seed,
             "val_fraction": args.val_fraction,
             "train_samples": len(train_ids),
@@ -354,18 +255,25 @@ def main():
             "validation_groups": ",".join(manifest["val_groups"]),
             "smoke_test": args.smoke_test,
         })
-    print(f"Device: {device} | Training: {len(train_ids)} | Validation: {len(val_ids)}", flush=True)
+    print(f"Device: {device} | Arch: {args.arch} | Training: {len(train_ids)} | Validation: {len(val_ids)}", flush=True)
     print(f"Output: {output}", flush=True)
     if args.smoke_test:
         print("SMOKE TEST: these checkpoints and metrics are only for verifying the pipeline.", flush=True)
-    # Keep the original backbone freezing policy so optimizer groups match on resume.
-    model = build_detector(not args.no_pretrained, args.image_size).to(device)
+    model = build_detector(not args.no_pretrained, args.image_size, args.arch).to(device)
     optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad],
                                 lr=args.lr, momentum=0.9, weight_decay=0.0005)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer, warmup_cosine(args.epochs * len(train_loader), args.warmup_iters))
     best = -1.0
     if resume is not None:
         model.load_state_dict(resume["model"])
         optimizer.load_state_dict(resume["optimizer"])
+        if "scheduler" in resume:
+            scheduler.load_state_dict(resume["scheduler"])
+        else:
+            # Older checkpoints had a constant LR: jump the schedule to the resumed position.
+            for _ in range(resume["epoch"] * len(train_loader)):
+                scheduler.step()
         best = resume["best_map50"]
         save_checkpoint(best_checkpoint, output / "best.pt")
         if "rng_state" in resume:
@@ -385,11 +293,12 @@ def main():
     for epoch in range(start_epoch, args.epochs + 1):
         started = time.perf_counter()
         print(f"Epoch {epoch}/{args.epochs}", flush=True)
-        loss = train_epoch(model, train_loader, optimizer, device)
-        metrics = evaluate(model, val_loader, device)
+        loss = train_epoch(model, train_loader, optimizer, scheduler, device)
+        metrics = evaluate(model, val_loader, device, args.score_threshold)
         improved = metrics["map50"] > best
         best = max(best, metrics["map50"])
         checkpoint = {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                      "scheduler": scheduler.state_dict(),
                       "epoch": epoch, "best_map50": best, "metrics": metrics,
                       "config": config, "classes": CLASS_NAMES,
                       "rng_state": torch.get_rng_state(), "loader_rng_state": generator.get_state(),
@@ -398,12 +307,19 @@ def main():
         save_checkpoint(checkpoint, output / "last.pt")
         if improved:
             save_checkpoint(checkpoint, output / "best.pt")
-        record = {"epoch": epoch, "train_loss": loss, "validation": metrics,
-                  "seconds": time.perf_counter() - started}
+        record = {"epoch": epoch, "train_loss": loss, "lr": optimizer.param_groups[0]["lr"],
+                  "validation": metrics, "seconds": time.perf_counter() - started}
         with (output / "metrics.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
         summary_metrics = {
             "best_val_map50": float(best),
+            "val_map50": float(metrics["map50"]),
+            "val_map50_95": float(metrics["map50_95"]),
+            "val_precision": float(metrics["precision"]),
+            "val_recall": float(metrics["recall"]),
+            "val_f1": float(metrics["f1"]),
+            "val_best_f1": float(metrics["best_f1"]),
+            "val_best_f1_threshold": float(metrics["best_f1_threshold"]),
             "final_train_loss": float(loss),
             "epochs_completed": epoch,
             "train_samples": len(train_ids),
@@ -413,24 +329,41 @@ def main():
         if mlflow_mod is not None:
             step_metrics = {
                 "train_loss": float(loss),
-                "val_map50": float(metrics["map50"]),
+                "lr": float(record["lr"]),
                 "best_val_map50": float(best),
                 "epoch_seconds": float(record["seconds"]),
+                **flatten_metrics(metrics, "val"),
             }
-            for class_name, class_data in metrics["per_class"].items():
-                if class_data["ap50"] is not None:
-                    step_metrics[f"ap50_{sanitize_metric_name(class_name)}"] = float(class_data["ap50"])
             mlflow_mod.log_metrics(step_metrics, step=epoch)
-        print(f"Loss: {loss:.4f} | Validation AP50: {metrics['map50']:.4f} | {record['seconds']:.1f}s", flush=True)
+        print(f"Loss: {loss:.4f} | Val mAP50: {metrics['map50']:.4f} | mAP50:95: {metrics['map50_95']:.4f} | "
+              f"P/R/F1@{args.score_threshold}: {metrics['precision']:.3f}/{metrics['recall']:.3f}/{metrics['f1']:.3f} | "
+              f"best F1 {metrics['best_f1']:.3f}@{metrics['best_f1_threshold']} | {record['seconds']:.1f}s", flush=True)
+    if args.evaluate_test:
+        best_ckpt = torch.load(output / "best.pt", map_location="cpu", weights_only=True)
+        model.load_state_dict(best_ckpt["model"])
+        test_dataset = DeepPCBDataset(args.root, split="test")
+        test_loader = DataLoader(test_dataset, batch_size=args.batch_size,
+                                 num_workers=args.workers, collate_fn=detection_collate)
+        print(f"Final evaluation of best checkpoint (epoch {best_ckpt['epoch']}) on "
+              f"{len(test_dataset)} official test images", flush=True)
+        test_metrics = evaluate(model, test_loader, device, args.score_threshold)
+        (output / "test_metrics.json").write_text(json.dumps(test_metrics, indent=2) + "\n", encoding="utf-8")
+        print(f"TEST mAP50: {test_metrics['map50']:.4f} | mAP50:95: {test_metrics['map50_95']:.4f} | "
+              f"P/R/F1: {test_metrics['precision']:.3f}/{test_metrics['recall']:.3f}/{test_metrics['f1']:.3f}", flush=True)
+        if mlflow_mod is not None:
+            mlflow_mod.log_metrics(flatten_metrics(test_metrics, "test"))
     if mlflow_mod is not None and active_run is not None:
         try:
-            for artifact_name in ("config.json", "split.json", "dataset_source.py", "metrics.jsonl", "best.pt"):
+            for artifact_name in ("config.json", "split.json", "dataset_source.py", "metrics.jsonl",
+                                  "summary_metrics.json", "test_metrics.json"):
                 artifact_file = output / artifact_name
                 if artifact_file.is_file():
                     mlflow_mod.log_artifact(str(artifact_file), artifact_path="training_outputs")
-            if args.register_model:
+            if args.register_model and args.smoke_test:
+                print("Smoke test: skipping Model Registry (pipeline check, not a usable model).", flush=True)
+            elif args.register_model:
                 best_ckpt = torch.load(output / "best.pt", map_location="cpu", weights_only=True)
-                best_model = build_detector(pretrained=False, image_size=args.image_size)
+                best_model = build_detector(pretrained=False, image_size=args.image_size, arch=args.arch)
                 best_model.load_state_dict(best_ckpt["model"])
                 best_model.eval()
                 try:

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MICRO · Circuit Board Check</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">◧</span>
+    <div>
+      <h1>MICRO</h1>
+      <p>Circuit board check: find faults, then find and buy the parts</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="restart" class="btn ghost" type="button" hidden>Check another board</button>
+    <a class="link" href="/docs" target="_blank" rel="noopener">For developers: API ↗</a>
+  </div>
+</header>
+
+<nav id="stepper" class="stepper" aria-label="Progress" hidden></nav>
+
+<main>
+  <!-- ============================== Start: the only input -->
+  <section id="screen-start" class="screen active">
+    <div class="hero">
+      <h2>Is your circuit board OK?</h2>
+      <p>Upload a photo of a <b>bare circuit board</b> (one without parts soldered on yet).
+        We'll check it for manufacturing faults, work out what parts it needs, find modern replacement parts
+        and tell you where to buy them. You don't need to know anything about electronics.</p>
+    </div>
+
+    <div class="how">
+      <div><b>1</b><span><strong>Find faults</strong>We look for broken or touching copper tracks.</span></div>
+      <div><b>2</b><span><strong>Read the circuit</strong>We work out which parts the board is wired for.</span></div>
+      <div><b>3</b><span><strong>Choose parts</strong>We pick modern parts that fit and work safely.</span></div>
+      <div><b>4</b><span><strong>Where to buy</strong>We compare suppliers on price, stock and delivery.</span></div>
+    </div>
+
+    <div class="card">
+      <label id="dropzone" class="dropzone">
+        <input id="image-input" type="file" accept="image/*" hidden>
+        <span class="drop-icon" aria-hidden="true">⬆</span>
+        <span><strong>Click to choose a photo</strong> or drag it here</span>
+        <span class="muted small">JPG or PNG, up to 15 MB</span>
+      </label>
+
+      <div id="examples-block">
+        <div class="row">
+          <h3>No photo? Try one of our example boards</h3>
+          <button id="more-samples" class="link" type="button">Show other examples</button>
+        </div>
+        <div id="samples" class="samples"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== Working -->
+  <section id="screen-loading" class="screen">
+    <div class="card loading">
+      <span class="spinner big"></span>
+      <h2>Checking your board…</h2>
+      <p class="muted">This usually takes 10–20 seconds. We're doing all four steps for you:</p>
+      <ol class="loading-steps">
+        <li>Looking for faults in the copper tracks</li>
+        <li>Working out the circuit from the copper pattern</li>
+        <li>Searching for replacement parts that fit</li>
+        <li>Comparing supplier prices, stock and delivery</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ============================== Results, one step at a time -->
+  <section id="screen-result" class="screen">
+    <div id="step-body"></div>
+    <div class="step-nav">
+      <button id="prev" class="btn ghost" type="button">← Back</button>
+      <span id="step-count" class="muted small"></span>
+      <button id="next" class="btn" type="button">Next step →</button>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

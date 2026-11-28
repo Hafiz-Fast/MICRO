@@ -48,7 +48,7 @@ def render_module1_visual(raw_root=DEFAULT_RAW_ROOT, output_dir=DEFAULT_OUTPUT_D
     reference_rgb = cv2.cvtColor(reference_bgr, cv2.COLOR_BGR2RGB)
 
     gt_boxes, gt_labels = read_annotations(ann_path)
-    det = detect_defects(test_img_path, temp_img_path, threshold=30, min_area=20)
+    det = detect_defects(test_img_path, temp_img_path)
     diff_gray = cv2.absdiff(
         cv2.cvtColor(defective_rgb, cv2.COLOR_RGB2GRAY),
         cv2.cvtColor(reference_rgb, cv2.COLOR_RGB2GRAY),

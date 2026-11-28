@@ -108,7 +108,7 @@ def review_checkpoint(run_dir, confidence=0.5):
     snapshot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(snapshot)
     dataset = snapshot.DeepPCBDataset(root=config["root"])
-    actual_hash = hashlib.sha256((dataset.root / "trainval.txt").read_bytes()).hexdigest()
+    actual_hash = hashlib.sha256((dataset.root / "trainval.txt").read_bytes().replace(b"\r\n", b"\n")).hexdigest()  # line-ending independent
     if actual_hash != manifest["source_sha256"]:
         raise ValueError("The raw split file changed since training")
     actual_paths = [p.relative_to(dataset.root).as_posix() for p, _ in dataset.samples]
@@ -116,7 +116,8 @@ def review_checkpoint(run_dir, confidence=0.5):
         raise ValueError("Dataset sample order changed since training")
     if set(manifest["train_indices"]) & set(manifest["val_indices"]):
         raise ValueError("Training and validation indices overlap")
-    model = build_detector(pretrained=False, image_size=config["image_size"])
+    model = build_detector(pretrained=False, image_size=config["image_size"],
+                           arch=config.get("arch", "mobilenet_320"))
     model.load_state_dict(checkpoint["model"])
     model.eval()
     predictions, targets = [], []

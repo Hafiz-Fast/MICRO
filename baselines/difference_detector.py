@@ -2,6 +2,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -12,7 +13,8 @@ from PIL import Image
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = PROJECT_ROOT / "data/raw/DeepPCB/PCBData"
 DEFAULT_SPLIT = PROJECT_ROOT / "data/splits/deeppcb.json"
-DEFAULT_TRACKING_URI = f"sqlite:///{(PROJECT_ROOT / 'mlflow.db').as_posix()}"
+# Remote server (e.g. DagsHub) when MLFLOW_TRACKING_URI is set; local SQLite store otherwise.
+DEFAULT_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI") or f"sqlite:///{(PROJECT_ROOT / 'mlflow.db').as_posix()}"
 DEFAULT_EXPERIMENT = "DeepPCB-Defect-Detection"
 
 
@@ -22,7 +24,7 @@ def read_dvc_version(dvc_file=PROJECT_ROOT / "data/raw/DeepPCB.dvc"):
         return {"dvc_md5": "unknown", "dvc_rev_lock": "unknown"}
     info = {"dvc_md5": "unknown", "dvc_rev_lock": "unknown"}
     for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
+        stripped = line.strip().removeprefix("- ")
         if stripped.startswith("rev_lock:"):
             info["dvc_rev_lock"] = stripped.split(":", 1)[1].strip()
         elif stripped.startswith("md5:") and info["dvc_md5"] == "unknown":
@@ -50,6 +52,8 @@ def log_baseline_to_mlflow(config, metrics, output_dir, tracking_uri, experiment
             "min_area": config["min_area"],
             "kernel_size": config["kernel_size"],
             "blur_size": config["blur_size"],
+            "dilate_size": config.get("dilate_size", 0),
+            "box_padding": config.get("box_padding", 0),
             "iou_threshold": config["iou_threshold"],
             "dataset": config["dataset"],
             "source_sha256": config["source_sha256"],
@@ -82,8 +86,34 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def detect_defects(defective_path, reference_path, threshold=30,
-                   min_area=20, kernel_size=3, blur_size=5):
+# Tuned by grid search on 160 training images only (validation untouched):
+# raising the threshold suppresses anti-aliasing noise along copper edges, and
+# dilation merges the fragments of one defect into a single region whose box
+# matches DeepPCB's loose annotation boxes at IoU 0.5.
+DEFAULT_THRESHOLD = 130
+DEFAULT_MIN_AREA = 300
+DEFAULT_DILATE_SIZE = 13
+DEFAULT_BOX_PADDING = 6
+
+
+def detect_defects(defective_path, reference_path, **settings):
+    """Load an aligned defective/reference image pair and run detect_defects_in_arrays."""
+    with Image.open(defective_path) as defective_image:
+        defective = cv2.cvtColor(np.asarray(defective_image.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    with Image.open(reference_path) as reference_image:
+        reference = cv2.cvtColor(np.asarray(reference_image.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    if defective.shape != reference.shape:
+        raise ValueError(
+            f"Aligned image size mismatch: {Path(defective_path).name}={defective.shape}, "
+            f"{Path(reference_path).name}={reference.shape}"
+        )
+    return detect_defects_in_arrays(defective, reference, **settings)
+
+
+def detect_defects_in_arrays(defective, reference, threshold=DEFAULT_THRESHOLD,
+                             min_area=DEFAULT_MIN_AREA, kernel_size=3, blur_size=5,
+                             dilate_size=DEFAULT_DILATE_SIZE, box_padding=DEFAULT_BOX_PADDING):
+    """Detect defects in aligned grayscale uint8 arrays of the same shape."""
     if blur_size < 1 or blur_size % 2 == 0:
         raise ValueError("blur_size must be a positive odd integer")
     if kernel_size < 1:
@@ -92,17 +122,8 @@ def detect_defects(defective_path, reference_path, threshold=30,
         raise ValueError("threshold must be between 0 and 255")
     if min_area < 1:
         raise ValueError("min_area must be positive")
-
-    with Image.open(defective_path) as defective_image:
-        defective = cv2.cvtColor(np.asarray(defective_image.convert("RGB")), cv2.COLOR_RGB2GRAY)
-    with Image.open(reference_path) as reference_image:
-        reference = cv2.cvtColor(np.asarray(reference_image.convert("RGB")), cv2.COLOR_RGB2GRAY)
-
-    if defective.shape != reference.shape:
-        raise ValueError(
-            f"Aligned image size mismatch: {defective_path.name}={defective.shape}, "
-            f"{reference_path.name}={reference.shape}"
-        )
+    if dilate_size < 0 or box_padding < 0:
+        raise ValueError("dilate_size and box_padding must be non-negative")
 
     difference = cv2.absdiff(defective, reference)
     difference = cv2.GaussianBlur(difference, (blur_size, blur_size), 0)
@@ -111,19 +132,24 @@ def detect_defects(defective_path, reference_path, threshold=30,
     kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    if dilate_size > 1:
+        mask = cv2.dilate(mask, np.ones((dilate_size, dilate_size), dtype=np.uint8))
 
+    height_px, width_px = mask.shape
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     boxes = []
     scores = []
     for contour in contours:
+        if cv2.contourArea(contour) < min_area:
+            continue
         x, y, width, height = cv2.boundingRect(contour)
-        area = width * height
-        if area >= min_area:
-            component_mask = np.zeros(mask.shape, dtype=np.uint8)
-            cv2.drawContours(component_mask, [contour], -1, 255, thickness=-1)
-            mean_difference = float(cv2.mean(difference, mask=component_mask)[0])
-            boxes.append([float(x), float(y), float(x + width), float(y + height)])
-            scores.append(mean_difference / 255.0)
+        component_mask = np.zeros(mask.shape, dtype=np.uint8)
+        cv2.drawContours(component_mask, [contour], -1, 255, thickness=-1)
+        mean_difference = float(cv2.mean(difference, mask=component_mask)[0])
+        boxes.append([float(max(0, x - box_padding)), float(max(0, y - box_padding)),
+                      float(min(width_px, x + width + box_padding)),
+                      float(min(height_px, y + height + box_padding))])
+        scores.append(mean_difference / 255.0)
     return {"boxes": boxes, "scores": scores, "mask": mask}
 
 
@@ -217,15 +243,18 @@ def main():
     parser = argparse.ArgumentParser(description="Evaluate the classical aligned-image-difference baseline")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--split-file", type=Path, default=DEFAULT_SPLIT)
-    parser.add_argument("--threshold", type=int, default=30)
-    parser.add_argument("--min-area", type=int, default=20)
+    parser.add_argument("--threshold", type=int, default=DEFAULT_THRESHOLD)
+    parser.add_argument("--min-area", type=int, default=DEFAULT_MIN_AREA)
+    parser.add_argument("--dilate-size", type=int, default=DEFAULT_DILATE_SIZE,
+                        help="Square dilation kernel that merges fragments of one defect (0 disables)")
+    parser.add_argument("--box-padding", type=int, default=DEFAULT_BOX_PADDING)
     parser.add_argument("--kernel-size", type=int, default=3)
     parser.add_argument("--blur-size", type=int, default=5)
     parser.add_argument("--iou", type=float, default=0.5)
     parser.add_argument("--output", type=Path,
                         default=PROJECT_ROOT / "outputs/baseline/difference-detector")
     parser.add_argument("--tracking-uri", default=DEFAULT_TRACKING_URI,
-                        help="MLflow tracking URI (default: sqlite:///.../mlflow.db)")
+                        help="MLflow tracking URI (default: $MLFLOW_TRACKING_URI, else sqlite:///.../mlflow.db)")
     parser.add_argument("--experiment-name", default=DEFAULT_EXPERIMENT,
                         help="MLflow experiment name")
     parser.add_argument("--run-name", default="baseline-aligned-absdiff",
@@ -242,7 +271,7 @@ def main():
     source = root / "trainval.txt"
     if not source.is_file():
         raise FileNotFoundError(f"Missing split file: {source}")
-    actual_hash = sha256(source)
+    actual_hash = hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).hexdigest()  # line-ending independent
     if actual_hash != manifest["source_sha256"]:
         raise ValueError("The raw split file changed since this split was created")
     if set(manifest["train_indices"]) & set(manifest["val_indices"]):
@@ -278,6 +307,8 @@ def main():
             min_area=args.min_area,
             kernel_size=args.kernel_size,
             blur_size=args.blur_size,
+            dilate_size=args.dilate_size,
+            box_padding=args.box_padding,
         )
         predictions.append({"boxes": result["boxes"], "scores": result["scores"]})
         targets.append(target_boxes)
@@ -298,6 +329,8 @@ def main():
         "min_area": args.min_area,
         "kernel_size": args.kernel_size,
         "blur_size": args.blur_size,
+        "dilate_size": args.dilate_size,
+        "box_padding": args.box_padding,
         "iou_threshold": args.iou,
         "dataset": "DeepPCB",
         "source_sha256": actual_hash,

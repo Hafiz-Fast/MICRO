@@ -1,7 +1,7 @@
 {
   "version": 1,
   "source": "trainval.txt",
-  "source_sha256": "5857450e6a61b6907680d90c8055e46682c81903d54f1e48d349618e8d447266",
+  "source_sha256": "8b91b36368cf50b0cb8ccf70ecbf5042e49f81709f5021dc7bc3a5774d9c7b8e",
   "seed": 42,
   "val_fraction": 0.2,
   "grouping": "first directory in the official split path",

@@ -1,0 +1,78 @@
+# syntax=docker/dockerfile:1.7
+# MICRO web application: FastAPI backend + browser UI for all four modules, in one image.
+#
+#   python -m app.export_model --version 4          # once: bake the detector weights in (models/serving/detector.pt)
+#   docker build -f Dockerfile.api -t micro-app .
+#   docker run -p 8000:8000 micro-app               # -> http://localhost:8000  (API docs at /docs)
+#
+# Or `docker compose up --build`. Without baked-in weights, pass MLFLOW_TRACKING_URI,
+# MLFLOW_TRACKING_USERNAME, MLFLOW_TRACKING_PASSWORD and DETECTOR_MODEL_VERSION=4 at run
+# time and the container downloads the model from DagsHub on start (see DEPLOY.md).
+
+# ---------------------------------------------------------------- example boards for the UI
+# Keep only the DeepPCB test split (photo + label per board); the training images are not served.
+FROM python:3.11-slim AS samples
+WORKDIR /src
+# data/raw always exists (it holds DeepPCB.dvc); the images are there after `dvc pull`.
+COPY data/raw ./raw
+RUN python - <<'EOF'
+from pathlib import Path
+import shutil
+
+src, dst = Path("raw/DeepPCB/PCBData"), Path("/samples")
+split = src / "test.txt"
+if split.is_file():
+    dst.mkdir(parents=True)
+    shutil.copy(split, dst / "test.txt")
+    for line in split.read_text().splitlines():
+        fields = line.split()
+        if len(fields) != 2:
+            continue
+        image = Path(fields[0])
+        for rel in (image.with_name(f"{image.stem}_test.jpg"), Path(fields[1])):
+            if (src / rel).is_file():
+                (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(src / rel, dst / rel)
+    print(f"kept {sum(1 for _ in dst.rglob('*.jpg'))} example boards")
+else:
+    dst.mkdir(parents=True)
+    print("no DeepPCB data in the build context: the UI will hide the example boards")
+EOF
+
+# ---------------------------------------------------------------- application
+FROM python:3.11-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PORT=8000 \
+    WEB_CONCURRENCY=1 \
+    SAMPLE_ROOT=/app/data/raw/DeepPCB/PCBData \
+    DESIGN_STORAGE=/tmp/micro_designs \
+    MPLCONFIGDIR=/tmp/matplotlib
+
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+COPY requirements-api.txt .
+RUN pip install -r requirements-api.txt
+
+RUN useradd --create-home --uid 1000 appuser
+# Only what the service imports or reads; training code, notebooks and the full dataset stay out.
+COPY --chown=appuser app ./app
+COPY --chown=appuser components ./components
+COPY --chown=appuser preprocessing ./preprocessing
+COPY --chown=appuser recommendations ./recommendations
+COPY --chown=appuser ranking ./ranking
+COPY --chown=appuser baselines ./baselines
+COPY --chown=appuser models ./models
+COPY --chown=appuser data/inputs ./data/inputs
+COPY --from=samples --chown=appuser /samples ./data/raw/DeepPCB/PCBData
+# Mount point for a model downloaded at run time (docker-compose.yml keeps it in a volume).
+RUN mkdir -p models/serving-cache && chown appuser models/serving-cache
+USER appuser
+
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+  CMD python -c "import urllib.request,os; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/api/health', timeout=4)"
+# One worker per container: each worker holds its own copy of the 170 MB model. Scale with more containers.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --workers ${WEB_CONCURRENCY} --proxy-headers --forwarded-allow-ips='*'"]

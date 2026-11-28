@@ -28,8 +28,12 @@ CLASS_NAMES = {
 }
 
 
-def extract_pcb_topology_from_image(image_path, reference_path=None, annotation_path=None):
-    """Extract copper trace nets, pad clusters, trace widths/lengths, and defect-net intersections from a PCB image."""
+def extract_pcb_topology_from_image(image_path, reference_path=None, annotation_path=None, defects=None):
+    """Extract copper trace nets, pad clusters, trace widths/lengths, and defect-net intersections from a PCB image.
+
+    `defects` takes boxes already found by the Module 1 detector ({box, class_id, class_name});
+    otherwise they come from the annotation file or the classical difference baseline.
+    """
     image_path = Path(image_path)
     if not image_path.is_file():
         raise FileNotFoundError(f"Missing PCB image: {image_path}")
@@ -76,7 +80,11 @@ def extract_pcb_topology_from_image(image_path, reference_path=None, annotation_
 
     # Detect or load defect boxes on this image and map each defect to the nearest/intersecting copper trace net
     defect_items = []
-    if annotation_path and Path(annotation_path).is_file():
+    if defects is not None:
+        defect_items = [{"box": list(d["box"]), "class_id": int(d["class_id"]),
+                         "class_name": d.get("class_name") or CLASS_NAMES.get(int(d["class_id"]), "Defect")}
+                        for d in defects]
+    elif annotation_path and Path(annotation_path).is_file():
         boxes, classes = read_annotations(annotation_path)
         for box, cls_id in zip(boxes, classes):
             defect_items.append({"box": box, "class_id": cls_id, "class_name": CLASS_NAMES.get(cls_id, "Defect")})
@@ -119,11 +127,12 @@ def synthesize_bom_and_netlist_from_image(
     reference_path=None,
     annotation_path=None,
     output_dir=DEFAULT_GENERATED_DIR,
+    defects=None,
 ):
     """Dynamically generate `generated_bom.csv` and KiCad `generated_board.net` from a single PCB image."""
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    topo = extract_pcb_topology_from_image(image_path, reference_path, annotation_path)
+    topo = extract_pcb_topology_from_image(image_path, reference_path, annotation_path, defects)
 
     # Derive dynamic resistor, rail, and load parameters directly from the image's extracted copper trace geometry!
     # Wider copper traces and higher short/spur defect counts demand higher current capability (lower load resistance);
