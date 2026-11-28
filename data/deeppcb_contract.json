@@ -1,0 +1,19 @@
+{
+  "dataset": "DeepPCB",
+  "image_size": [
+    640,
+    640
+  ],
+  "splits": {
+    "trainval": {
+      "samples": 1000,
+      "boxes": 6873,
+      "split_sha256_lf": "8b91b36368cf50b0cb8ccf70ecbf5042e49f81709f5021dc7bc3a5774d9c7b8e"
+    },
+    "test": {
+      "samples": 500,
+      "boxes": 3140,
+      "split_sha256_lf": "c3417f4beca9d606ea4cff54d501f57442c5384705ca4c4d67f90d0afece10aa"
+    }
+  }
+}

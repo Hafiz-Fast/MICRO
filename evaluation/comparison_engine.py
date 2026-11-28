@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Rectangle
 import numpy as np
 
-from baselines.difference_detector import detect_defects, read_annotations
+from baselines.difference_detector import detect_defects, detect_defects_in_arrays, read_annotations
 from components.circuit_map import (
     DEFAULT_BOM_PATH,
     DEFAULT_NETLIST_PATH,
@@ -205,7 +205,7 @@ def simulate_image_repair(raw_root=DEFAULT_RAW_ROOT, sample_index=0):
     reference_rgb = cv2.cvtColor(reference_bgr, cv2.COLOR_BGR2RGB)
 
     gt_boxes, gt_labels = read_annotations(ann_path)
-    det_before = detect_defects(test_img_path, temp_img_path, threshold=30, min_area=20)
+    det_before = detect_defects(test_img_path, temp_img_path)
     diff_before = cv2.absdiff(
         cv2.cvtColor(defective_rgb, cv2.COLOR_RGB2GRAY),
         cv2.cvtColor(reference_rgb, cv2.COLOR_RGB2GRAY),
@@ -249,10 +249,11 @@ def simulate_image_repair(raw_root=DEFAULT_RAW_ROOT, sample_index=0):
         patch = diff_after[y1:max(y1 + 5, y2), x1:max(x1 + 5, x2)]
         after_cnn_scores.append(cnn.forward_patch(patch)["cnn_defect_probability"])
 
-    # Count residual defects on the repaired image above threshold
-    _, mask_after = cv2.threshold(cv2.GaussianBlur(diff_after, (5, 5), 0), 30, 255, cv2.THRESH_BINARY)
-    contours_after, _ = cv2.findContours(mask_after, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    residual_boxes = [cv2.boundingRect(c) for c in contours_after if cv2.boundingRect(c)[2] * cv2.boundingRect(c)[3] >= 20]
+    # Count residual defects on the repaired image with the same tuned baseline detector
+    residual_boxes = detect_defects_in_arrays(
+        cv2.cvtColor(repaired_rgb, cv2.COLOR_RGB2GRAY),
+        cv2.cvtColor(reference_rgb, cv2.COLOR_RGB2GRAY),
+    )["boxes"]
 
     fail_prob_after = float(logreg.predict_proba([[0, len(residual_boxes), 0.0, float(np.mean(after_cnn_scores))]])[0])
 

@@ -42,8 +42,8 @@ stages:
     deps:
     - path: baselines/difference_detector.py
       hash: md5
-      md5: 90b27d61c3c44ca5cf69636ac3a56832
-      size: 14558
+      md5: 87159e26a8fdcef42e656582f58e1cfe
+      size: 16572
     - path: data/raw/DeepPCB
       hash: md5
       md5: 0dd139bb5d2de9fa5a02a04eab302924.dir
@@ -56,20 +56,20 @@ stages:
     outs:
     - path: outputs/baseline/difference-detector/config.json
       hash: md5
-      md5: 22b93c02a8413d727100979d9ef924f0
-      size: 582
+      md5: 0cf461a9a7145b33f46cf1b5aa6e5a5b
+      size: 611
     - path: outputs/baseline/difference-detector/metrics.json
       hash: md5
-      md5: 424303e5fe9d425de8a51f953c320a97
-      size: 12884
+      md5: 5a2a5f5ab17653cf36ef13b142801188
+      size: 12623
     - path: outputs/baseline/difference-detector/per_image.csv
       hash: md5
-      md5: 6cda32b134ae8a2330274140e6abdc9f
-      size: 9512
+      md5: 967519a6fa3c770767a41894f512ced4
+      size: 9260
     - path: outputs/baseline/difference-detector/predictions.json
       hash: md5
-      md5: 6dae13a2b684c8ff148b9a7209d84f9a
-      size: 1764630
+      md5: 28d493b4a7e12574f83abbce6a98f22e
+      size: 356124
   train:
     cmd: python -m training.train --root data/raw/DeepPCB/PCBData --split-file 
       data/splits/deeppcb.json --output outputs/training/dvc-run --smoke-test 
@@ -86,57 +86,57 @@ stages:
       size: 53390
     - path: evaluation/metrics.py
       hash: md5
-      md5: fa27a91db05249fd0565a10b37dc7526
-      size: 3119
+      md5: 17256a6ddc29b8209e87bdb24af4a9c5
+      size: 6368
     - path: models/detector.py
       hash: md5
-      md5: 21587af5c86d369504f5f5b67f7dc52b
-      size: 914
+      md5: cc0dd21e02fa72065dfd7748290179b2
+      size: 1961
     - path: models/ml_extensions.py
       hash: md5
-      md5: 005d88aca899bb12aa078ac767efa44e
-      size: 13472
+      md5: 04ea65d61dc0072325109e15365a8f30
+      size: 13789
     - path: training/train.py
       hash: md5
-      md5: cfd27b27bb10c45759003f76bd3b6549
-      size: 23982
+      md5: 294dffc1da4ad8729485995fd72a3a12
+      size: 21910
     outs:
     - path: outputs/training/dvc-run/config.json
       hash: md5
-      md5: 9d21f414eacae61a8c5fcf11f42b0c20
-      size: 869
+      md5: 98bade2e15059e258185e1b791311817
+      size: 1108
     - path: outputs/training/dvc-run/metrics.jsonl
       hash: md5
-      md5: 7ab1505d14f4917f95041c63997e8bf7
-      size: 511
+      md5: bdc84c0edac795a639fdb6321e054aa3
+      size: 1273
     - path: outputs/training/dvc-run/summary_metrics.json
       hash: md5
-      md5: f9b30bb3516550ae1b1c1299a5036084
-      size: 143
+      md5: 27a1416199ae7a17805f5f2818ecfdd9
+      size: 310
   export_mlflow:
     cmd: python -m evaluation.export_mlflow --output-dir outputs/mlflow_report
     deps:
     - path: evaluation/export_mlflow.py
       hash: md5
-      md5: d2cd5ab9a63701a30a42c70dd53b2030
-      size: 4624
+      md5: e0f341fe9dc888110bd88a62db0b8745
+      size: 4742
     - path: outputs/baseline/difference-detector/metrics.json
       hash: md5
-      md5: 424303e5fe9d425de8a51f953c320a97
-      size: 12884
+      md5: 5a2a5f5ab17653cf36ef13b142801188
+      size: 12623
     - path: outputs/training/dvc-run/summary_metrics.json
       hash: md5
-      md5: f9b30bb3516550ae1b1c1299a5036084
-      size: 143
+      md5: 27a1416199ae7a17805f5f2818ecfdd9
+      size: 310
     outs:
     - path: outputs/mlflow_report/mlflow_runs_and_registry.json
       hash: md5
-      md5: 0dc06e89e3d55e2dc46cba3cde910ef4
-      size: 7080
+      md5: 3668b26ef7763a8164e1733d7a4e4820
+      size: 9823
     - path: outputs/mlflow_report/mlflow_runs_and_registry.md
       hash: md5
-      md5: b735d45512e9edff0f3fb2ec5c74acb3
-      size: 1824
+      md5: a8fd9c689dbba1d797e41c488d8cee10
+      size: 2842
   image_to_circuit:
     cmd: python -m components.image_to_circuit --raw-root 
       data/raw/DeepPCB/PCBData --sample-index 0 --output-dir 
@@ -144,8 +144,8 @@ stages:
     deps:
     - path: components/image_to_circuit.py
       hash: md5
-      md5: e9bc4b6f5c0bdaddde8d4571cb1de6c2
-      size: 20274
+      md5: 89509cb6a3e06f8cd7ec689dc120de20
+      size: 20741
     - path: data/processed/deeppcb_manifest.json
       hash: md5
       md5: 10266e7af61e4cc930dc0cb6a2dc14f8
@@ -153,7 +153,7 @@ stages:
     outs:
     - path: outputs/generated_inputs/generated_board.net
       hash: md5
-      md5: cc73aa3c0ff89df45952b7fa48d1ef3b
+      md5: bec244d56ca420f55ad74b1cdd6490e0
       size: 15440
     - path: outputs/generated_inputs/generated_bom.csv
       hash: md5
@@ -161,8 +161,8 @@ stages:
       size: 1552
     - path: outputs/generated_inputs/image_synthesis_metadata.json
       hash: md5
-      md5: b0f9bfe146af54fddb2941598323f4da
-      size: 4060
+      md5: 74225e3019fca1dadba503a49a49ffe2
+      size: 4012
   circuit_map:
     cmd: python -m components.circuit_map --bom 
       outputs/generated_inputs/generated_bom.csv --netlist 
@@ -171,11 +171,11 @@ stages:
     deps:
     - path: components/circuit_map.py
       hash: md5
-      md5: 87bfb109cb40a6f2150aa847111cd5e9
-      size: 27743
+      md5: cee801da8f06c9aba28750bf57771c11
+      size: 28445
     - path: outputs/generated_inputs/generated_board.net
       hash: md5
-      md5: cc73aa3c0ff89df45952b7fa48d1ef3b
+      md5: bec244d56ca420f55ad74b1cdd6490e0
       size: 15440
     - path: outputs/generated_inputs/generated_bom.csv
       hash: md5
@@ -184,8 +184,8 @@ stages:
     outs:
     - path: outputs/components/circuit_map.json
       hash: md5
-      md5: 8d3510dc47a3ee5cf675e4dcc327770f
-      size: 38449
+      md5: 79e980d2409503d28719978212b11ded
+      size: 38417
     - path: outputs/components/components_summary.csv
       hash: md5
       md5: 555f3b11f00692cd5d8e969df6b551c2
@@ -202,16 +202,16 @@ stages:
     deps:
     - path: data/inputs/mosfet_catalog.json
       hash: md5
-      md5: 1febff3e1203c81a2278a20e1f14d7ab
-      size: 9196
+      md5: f5d3af4b4a3ecba1f23b784a1c5d7484
+      size: 9477
     - path: outputs/components/circuit_map.json
       hash: md5
-      md5: 8d3510dc47a3ee5cf675e4dcc327770f
-      size: 38449
+      md5: 79e980d2409503d28719978212b11ded
+      size: 38417
     - path: recommendations/recommender.py
       hash: md5
-      md5: 5548cb44018c22abae3469143e110d24
-      size: 20610
+      md5: 48e36e00ab8577a28a2e6c7a38019c97
+      size: 21087
     outs:
     - path: outputs/recommendations/candidates_q1.csv
       hash: md5
@@ -219,8 +219,8 @@ stages:
       size: 3069
     - path: outputs/recommendations/recommendations_q1.json
       hash: md5
-      md5: e414e265ee07fdc9612ce4b503b50b63
-      size: 32455
+      md5: ae54e46003f92540eff151c8ff26e8f2
+      size: 32439
   rank:
     cmd: python -m ranking.cost_performance --ref Q1 --quantity 100 --currency 
       USD --bom outputs/generated_inputs/generated_bom.csv --netlist 
@@ -230,16 +230,16 @@ stages:
     deps:
     - path: data/inputs/supplier_quotes.json
       hash: md5
-      md5: 7aff87d906972d8c1509cc5643e56821
-      size: 5290
+      md5: bf369ffc07d521567af0b87b2f2e9227
+      size: 5484
     - path: outputs/recommendations/recommendations_q1.json
       hash: md5
-      md5: e414e265ee07fdc9612ce4b503b50b63
-      size: 32455
+      md5: ae54e46003f92540eff151c8ff26e8f2
+      size: 32439
     - path: ranking/cost_performance.py
       hash: md5
-      md5: ccadaeea63097c2a11ddbb7e3adcaa0c
-      size: 26928
+      md5: d57ebdae1f9410c55af780b1456e9ff2
+      size: 27577
     outs:
     - path: outputs/ranking/ranking_q1_qty100_usd.csv
       hash: md5
@@ -247,8 +247,8 @@ stages:
       size: 850
     - path: outputs/ranking/ranking_q1_qty100_usd.json
       hash: md5
-      md5: 6650d7327d9e74d513b1af783837c0d2
-      size: 13119
+      md5: ed752f8d415294e6a8d266199eb77094
+      size: 13103
   comparison:
     cmd: python -m evaluation.comparison_engine --raw-root 
       data/raw/DeepPCB/PCBData --sample-index 0 --quantity 100 --currency USD 
@@ -256,18 +256,18 @@ stages:
     deps:
     - path: evaluation/comparison_engine.py
       hash: md5
-      md5: c0392c02fb7d0b02d32279d9b6c10323
-      size: 28644
+      md5: f822dca047010fd4f75c4acaefb1fa33
+      size: 29079
     - path: outputs/ranking/ranking_q1_qty100_usd.json
       hash: md5
-      md5: 6650d7327d9e74d513b1af783837c0d2
-      size: 13119
+      md5: ed752f8d415294e6a8d266199eb77094
+      size: 13103
     outs:
     - path: outputs/comparison/before_after_comparison.json
       hash: md5
-      md5: 4c453b4b00b61096b3819ac20eb33607
-      size: 17354
+      md5: af825da0e3cb78e214c0ad4d31e21a93
+      size: 17290
     - path: outputs/comparison/before_after_comparison.png
       hash: md5
-      md5: 08c6c87f5e8a166596409e811618f655
-      size: 353147
+      md5: 72bd3a816db4da7f2182c946e5516c92
+      size: 377693

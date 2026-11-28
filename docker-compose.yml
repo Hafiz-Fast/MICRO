@@ -1,0 +1,27 @@
+# Run the whole MICRO application (API + web UI) with one command:
+#   docker compose up --build -d      -> http://localhost:8000   (API docs: /docs)
+#   docker compose logs -f app
+#   docker compose down
+# Settings come from .env (copy .env.example). The same file works on an AWS EC2 host.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: ${IMAGE:-micro-app:latest}
+    container_name: micro-app
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: 8000
+    restart: unless-stopped
+    # The ResNet50 detector needs about 1.5 GB of RAM while it runs.
+    mem_limit: ${MEM_LIMIT:-3g}
+    volumes:
+      # Keeps a model downloaded from DagsHub across restarts (only used when no weights are baked in).
+      - model-cache:/app/models/serving-cache
+volumes:
+  model-cache:

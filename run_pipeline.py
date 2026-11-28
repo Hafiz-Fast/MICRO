@@ -7,6 +7,7 @@
 """
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,10 @@ def main():
                         help="Quick end-to-end verification (1 epoch on 2 train and 2 val images)")
     parser.add_argument("--no-pretrained", action="store_true",
                         help="Initialize detector without downloading pretrained weights")
-    parser.add_argument("--tracking-uri", default=f"sqlite:///{(PROJECT_ROOT / 'mlflow.db').as_posix()}")
+    parser.add_argument("--tracking-uri",
+                        default=os.environ.get("MLFLOW_TRACKING_URI")
+                        or f"sqlite:///{(PROJECT_ROOT / 'mlflow.db').as_posix()}",
+                        help="MLflow tracking URI (default: $MLFLOW_TRACKING_URI, else local SQLite)")
     parser.add_argument("--experiment-name", default="DeepPCB-Defect-Detection")
     parser.add_argument("--register-model", default="DeepPCB-FasterRCNN-Detector")
     parser.add_argument("--training-output", type=Path, default=PROJECT_ROOT / "outputs/training/reproduced-run")

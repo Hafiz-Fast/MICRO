@@ -5,8 +5,11 @@ import unittest
 from pathlib import Path
 
 from evaluation.comparison_engine import run_full_comparison
+from preprocessing.dataset import DEFAULT_DATA_ROOT
 
 
+# These run on real DeepPCB boards (dvc pull). CI runs them in the data-validation job, which has the data.
+@unittest.skipUnless((DEFAULT_DATA_ROOT / "trainval.txt").is_file(), "DeepPCB data not pulled (dvc pull)")
 class ComparisonEngineTests(unittest.TestCase):
     def test_before_after_board_and_wire_comparison(self):
         with tempfile.TemporaryDirectory() as directory:

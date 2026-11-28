@@ -67,7 +67,8 @@ def make_manifest(dataset, val_fraction=0.2, seed=42):
     return {
         "version": 1,
         "source": "trainval.txt",
-        "source_sha256": hashlib.sha256((dataset.root / "trainval.txt").read_bytes()).hexdigest(),
+        # Hash with LF line endings so Windows (git autocrlf) and Linux/Colab checkouts agree.
+        "source_sha256": hashlib.sha256((dataset.root / "trainval.txt").read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
         "seed": seed,
         "val_fraction": val_fraction,
         "grouping": "first directory in the official split path",

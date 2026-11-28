@@ -1,0 +1,9 @@
+# Web service (Dockerfile.api). Install CPU torch/torchvision first, as in the Dockerfile.
+Pillow>=10.0.0
+opencv-python-headless>=4.8.0
+numpy>=1.24.0
+fastapi>=0.100.0
+uvicorn>=0.23.0
+python-multipart>=0.0.6
+# Only needed to download weights from the MLflow registry (app/export_model.py).
+mlflow>=2.10.0
