@@ -60,6 +60,10 @@ class Detector:
             self._meta = {key: value for key, value in payload.items() if key != "model"}
 
     @property
+    def loaded(self):
+        return self._model is not None
+
+    @property
     def model(self):
         """The loaded torch model (loads the weights on first use)."""
         self.load()

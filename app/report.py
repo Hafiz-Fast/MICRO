@@ -461,5 +461,6 @@ def analyze_board(image_bytes, filename, detector, score_threshold=None, explain
             "detector": {k: v for k, v in detector.info().items() if k in ("architecture", "device", "source")},
             "score_threshold": threshold,
             "raw_detections": detection["detections"],
+            "inference_ms": detection["inference_ms"],
         },
     }

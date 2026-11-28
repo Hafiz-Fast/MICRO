@@ -1,0 +1,60 @@
+# Alert rules (visible at http://localhost:9090/alerts and on the Grafana dashboard).
+groups:
+  - name: micro-service
+    rules:
+      - alert: MicroAppDown
+        expr: up{job="micro-app"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The MICRO app is not answering Prometheus scrapes.
+
+      - alert: MicroModelNotLoaded
+        expr: micro_model_loaded == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: The detector weights are not loaded, so board checks return 503.
+
+      - alert: MicroHighErrorRate
+        expr: |
+          sum(rate(micro_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(micro_http_requests_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: More than 5% of requests fail with a server error.
+
+      - alert: MicroSlowBoardChecks
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(micro_http_request_duration_seconds_bucket{route="/api/analyze"}[10m]))) > 30
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 95% of board checks take longer than 30 s.
+
+  - name: micro-drift
+    rules:
+      - alert: MicroInputDrift
+        # Each feature has its own calibrated threshold (monitoring/build_reference.py).
+        expr: micro_drift_psi{kind="input"} > on (kind, feature) micro_drift_threshold
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Incoming photos differ from the training boards ({{ $labels.feature }} PSI {{ $value | printf "%.2f" }}).'
+
+      - alert: MicroPredictionDrift
+        expr: micro_drift_psi{kind="prediction"} > on (kind, feature) micro_drift_threshold
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'The model''s predictions have shifted ({{ $labels.feature }} PSI {{ $value | printf "%.2f" }}).'
+
+      - alert: MicroLowConfidence
+        expr: |
+          sum(rate(micro_model_confidence_sum[15m])) / clamp_min(sum(rate(micro_model_confidence_count[15m])), 1e-9) < 0.8
+          and sum(rate(micro_model_confidence_count[15m])) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: Average detection confidence fell below 0.8.

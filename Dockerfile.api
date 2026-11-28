@@ -65,6 +65,7 @@ COPY --chown=appuser recommendations ./recommendations
 COPY --chown=appuser ranking ./ranking
 COPY --chown=appuser baselines ./baselines
 COPY --chown=appuser models ./models
+COPY --chown=appuser monitoring ./monitoring
 COPY --chown=appuser data/inputs ./data/inputs
 COPY --from=samples --chown=appuser /samples ./data/raw/DeepPCB/PCBData
 # Mount point for a model downloaded at run time (docker-compose.yml keeps it in a volume).

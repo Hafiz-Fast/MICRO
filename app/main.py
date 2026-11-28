@@ -32,6 +32,8 @@ from pydantic import BaseModel, Field
 
 from app.inference import Detector, DetectorUnavailable
 from app.report import analyze_board
+from monitoring.drift import MIN_WINDOW as MIN_DRIFT_WINDOW
+from monitoring.metrics import drift_monitor, metrics_middleware, metrics_response, record_prediction
 from components.circuit_map import (
     DEFAULT_BOM_PATH,
     DEFAULT_NETLIST_PATH,
@@ -80,6 +82,7 @@ app = FastAPI(
     description=__doc__,
     lifespan=lifespan,
 )
+app.middleware("http")(metrics_middleware)
 
 
 # ---------------------------------------------------------------- helpers
@@ -134,6 +137,20 @@ def health():
     return {"status": "ok", "detector_weights_present": detector.available}
 
 
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    """Prometheus scrape endpoint (latency, errors, model behaviour, drift)."""
+    return metrics_response(detector)
+
+
+@app.get("/api/monitoring/drift")
+def drift():
+    """Input and prediction drift of the recent requests against the training-data reference."""
+    return {"window_size": drift_monitor.window_size(), "min_window": MIN_DRIFT_WINDOW,
+            "reference": (drift_monitor.reference or {}).get("source"),
+            "features": drift_monitor.describe(drift_monitor.scores())}
+
+
 @app.get("/api/model")
 def model_info():
     try:
@@ -157,11 +174,15 @@ async def analyze(image: Optional[UploadFile] = File(None), sample_index: Option
     else:
         raise HTTPException(422, "Send a board photo or pick an example")
     try:
-        return await run_in_threadpool(analyze_board, data, filename, detector, explain=explain)
+        report = await run_in_threadpool(analyze_board, data, filename, detector, explain=explain)
     except DetectorUnavailable as error:
         raise HTTPException(503, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    technical = report["technical"]
+    await run_in_threadpool(record_prediction, "analyze", data, technical["raw_detections"],
+                            technical["inference_ms"])
+    return report
 
 
 # ---------------------------------------------------------------- Module 1
@@ -178,6 +199,7 @@ async def detect(image: UploadFile = File(...),
         raise HTTPException(503, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    await run_in_threadpool(record_prediction, "detect", data, result["detections"], result["inference_ms"])
     result["filename"] = image.filename
     return result
 
