@@ -66,7 +66,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --index-url "$TORCH_INDEX" torch torchvision
-          pip install Pillow numpy "dvc[s3]>=3.0"
+          pip install -r requirements-api.txt "dvc[s3]>=3.0"
       - name: Pull DeepPCB from DagsHub (DVC)
         env:
           DAGSHUB_USERNAME: ${{ secrets.DAGSHUB_USERNAME }}
@@ -83,6 +83,8 @@ jobs:
         run: >
           python -m evaluation.validate_data --require-deeppcb
           --report outputs/data_validation.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Tests that need the real boards
+        run: python -m unittest tests.test_comparison_engine -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:

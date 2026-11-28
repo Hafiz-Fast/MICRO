@@ -111,9 +111,14 @@ dvc remote modify --local dagshub access_key_id <token>
 dvc remote modify --local dagshub secret_access_key <token>
 ```
 
-`--local` writes to `.dvc/config.local`, which Git ignores. `dvc pull` fetches the
-DeepPCB import (from DagsHub, or from the pinned upstream GitHub commit if it is
-not cached there yet), and `dvc push` uploads data and pipeline outputs.
+`--local` writes to `.dvc/config.local`, which Git ignores. `dvc pull` fetches
+DeepPCB from DagsHub, and `dvc push` uploads data and pipeline outputs.
+
+DeepPCB was first added with `dvc import` from the upstream commit above. DVC does
+not push imported data, so the remote stayed empty, and on Linux the re-cloned
+label files (LF line endings) no longer matched the hashes recorded on Windows
+(CRLF), which broke `dvc pull` in CI. `data/raw/DeepPCB.dvc` therefore tracks the
+same content as plain DVC data (same `.dir` hash), and it is stored on DagsHub.
 
 All scripts log to the server named by `MLFLOW_TRACKING_URI` and fall back to a
 local `sqlite:///mlflow.db` store when it is unset. To log to DagsHub, set:
