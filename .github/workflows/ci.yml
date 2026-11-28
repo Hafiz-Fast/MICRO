@@ -76,7 +76,7 @@ jobs:
             echo "::error::DAGSHUB_USERNAME / DAGSHUB_TOKEN secrets are missing, so the data cannot be validated."
             exit 1
           fi
-          dvc remote modify dagshub --local access_key_id "$DAGSHUB_USERNAME"
+          dvc remote modify dagshub --local access_key_id "$DAGSHUB_TOKEN"
           dvc remote modify dagshub --local secret_access_key "$DAGSHUB_TOKEN"
           dvc pull data/raw/DeepPCB.dvc
       - name: Validate datasets
@@ -117,7 +117,7 @@ jobs:
             echo "::error::DAGSHUB_USERNAME / DAGSHUB_TOKEN secrets are missing, so the model cannot be gated."
             exit 1
           fi
-          dvc remote modify dagshub --local access_key_id "$DAGSHUB_USERNAME"
+          dvc remote modify dagshub --local access_key_id "$DAGSHUB_TOKEN"
           dvc remote modify dagshub --local secret_access_key "$DAGSHUB_TOKEN"
           dvc pull data/raw/DeepPCB.dvc
       - name: Cache the candidate model
@@ -167,7 +167,7 @@ jobs:
           DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
         run: |
           pip install "dvc[s3]>=3.0"
-          dvc remote modify dagshub --local access_key_id "$DAGSHUB_USERNAME"
+          dvc remote modify dagshub --local access_key_id "$DAGSHUB_TOKEN"
           dvc remote modify dagshub --local secret_access_key "$DAGSHUB_TOKEN"
           dvc pull data/raw/DeepPCB.dvc
       - name: Build image

@@ -1,6 +1,9 @@
 outs:
-- md5: 0dd139bb5d2de9fa5a02a04eab302924.dir
+- hash: md5
+  path: DeepPCB
+  md5: 0dd139bb5d2de9fa5a02a04eab302924.dir
   size: 127807630
   nfiles: 4548
-  hash: md5
-  path: DeepPCB
+meta:
+  source: https://github.com/tangsanli5201/DeepPCB.git
+  rev_lock: 08e98c4db5922613fb97176eb3d6497d48260cb1

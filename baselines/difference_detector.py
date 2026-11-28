@@ -24,7 +24,7 @@ def read_dvc_version(dvc_file=PROJECT_ROOT / "data/raw/DeepPCB.dvc"):
         return {"dvc_md5": "unknown", "dvc_rev_lock": "unknown"}
     info = {"dvc_md5": "unknown", "dvc_rev_lock": "unknown"}
     for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
+        stripped = line.strip().removeprefix("- ")
         if stripped.startswith("rev_lock:"):
             info["dvc_rev_lock"] = stripped.split(":", 1)[1].strip()
         elif stripped.startswith("md5:") and info["dvc_md5"] == "unknown":
