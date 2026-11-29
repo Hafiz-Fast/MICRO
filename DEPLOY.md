@@ -66,6 +66,55 @@ For HTTPS, put an Application Load Balancer with an ACM certificate in front of 
 
 ECS Fargate works the same way: a task definition with the ECR image, port 8000, 2 vCPU / 4 GB and the same health check.
 
+## 3. Deploy on Vercel (serverless, no PyTorch)
+
+Live at **https://micro-pcb.vercel.app** (Vercel project `micro-pcb`).
+
+A Vercel Python function may be at most 500 MB, and PyTorch alone exceeds that. The Vercel build therefore serves the detector
+as **ONNX on onnxruntime** (`app/onnx_inference.py`). The app picks this backend by itself whenever PyTorch is not installed.
+
+| Piece | Docker (sections 1–2) | Vercel |
+|---|---|---|
+| Detector | PyTorch, `detector.pt` | ONNX Runtime, `detector.onnx` (int8) |
+| Saliency map | LayerCAM (gradients) | Eigen-CAM (no gradients; `app/saliency.py`) |
+| Metrics | Prometheus scrapes `/metrics` | each request writes rows to Supabase Postgres (`monitoring/store.py`) |
+| Drift window | in-process memory | latest 200 rows in Postgres, shared by every instance |
+| Dashboards | Grafana ← Prometheus | Grafana ← Postgres (`MICRO – Vercel deployment (Supabase)`) |
+
+**Model size.** The dependencies take about 360 MB on Linux (OpenCV alone is about 170 MB). That leaves no room for the 173 MB
+fp32 model, so the bundle carries an **int8** copy (44 MB, dynamic quantization). The fp32 ONNX export matches PyTorch exactly
+and passes the eval gate unchanged. The int8 model keeps mAP50 at 0.985, but F1 drops from 0.954 to 0.931, which fails the
+gate (allowed drop 0.01). The project owner accepted that drop for the free deployment. The int8 model is registered as
+`DeepPCB-FasterRCNN-Detector-ONNX` v1 (alias `vercel`), together with its gate report. A board check takes about 11 s.
+
+```bash
+python -m app.export_onnx --check 5                                  # detector.pt -> detector.onnx, compared with PyTorch
+python -m evaluation.eval_gate --weights models/serving/detector.onnx  # the gate works on .onnx too
+python -m deploy.vercel.build                                        # -> .vercel-build/ (int8 model, runtime files only)
+cd .vercel-build && vercel deploy --prod --scope hafiz-fasts-projects
+```
+
+`deploy/vercel/build.py` builds a separate folder because the repository's `requirements.txt` installs PyTorch, and Vercel
+counts every reachable file toward the 500 MB limit. The dependencies go into the build's `pyproject.toml`, generated from
+`requirements-vercel.txt`. When a `pyproject.toml` exists, Vercel installs from it and ignores `requirements.txt`.
+To keep the fp32 model outside the bundle instead, use `--model fp32 --model-url <public URL>` and set
+`DETECTOR_ONNX_URL` in the project.
+
+**Vercel environment variables:** `DATABASE_URL`. Use the Supabase *transaction pooler* URI on port 6543, and remove the
+brackets from the `[YOUR-PASSWORD]` template.
+
+**Prometheus for the Vercel deployment.** Prometheus scrapes `https://micro-pcb.vercel.app/metrics` (job `micro-vercel`).
+On Vercel, that endpoint reports aggregates from Supabase across all instances (`micro_db_*`), plus drift over the latest
+20 stored requests. Drift is scored from 5 requests. Run only Prometheus and Grafana, without the local app:
+`docker compose up -d --no-deps prometheus grafana`. The `MicroInputDrift` and `MicroPredictionDrift` alerts fire after
+1 minute of drift and carry `deployment="vercel"`. A promotion redeploys Vercel through
+`python -m retraining.pipeline run --vercel --app-url https://micro-pcb.vercel.app --prometheus-url http://localhost:9090`.
+
+**Grafana for the Vercel deployment.** Put `GRAFANA_PG_HOST` (the session pooler `host:5432`), `GRAFANA_PG_DATABASE`,
+`GRAFANA_PG_USER` and `GRAFANA_PG_PASSWORD` in `.env`, then run `docker compose up -d grafana`. The provisioned `Supabase`
+data source feeds the *MICRO – Vercel deployment (Supabase)* dashboard. Prefer a read-only Postgres role for Grafana. Rows
+older than 30 days are deleted automatically.
+
 ## Configuration
 
 Set these as environment variables (in `.env` for compose, `-e` for `docker run`, or in the App Runner / ECS service settings).

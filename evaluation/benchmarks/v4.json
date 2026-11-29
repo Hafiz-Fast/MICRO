@@ -1,0 +1,38 @@
+{
+  "comment": "Production detector scores on the fixed gate set. Update only when a better model is promoted: python -m evaluation.eval_gate --update-benchmark",
+  "model": {
+    "registered_model": "DeepPCB-FasterRCNN-Detector",
+    "version": "4",
+    "run_id": "e2edee8ab29646aeb506a505510b1563",
+    "architecture": "resnet50_v2"
+  },
+  "test_set": {
+    "split": "test",
+    "every": 5,
+    "images": 100,
+    "sha256": "630f881a06c9030e5ea2549f47af3aceedf6a19dbc90bf6257851c04aaee2ad9"
+  },
+  "metrics": {
+    "map50": 0.9856,
+    "map50_95": 0.7954,
+    "f1": 0.9535,
+    "recall": 0.9824,
+    "precision": 0.9262,
+    "per_class_ap50": {
+      "Open": 0.969,
+      "Short": 0.971,
+      "Mousebite": 0.991,
+      "Spur": 0.9848,
+      "Copper": 0.998,
+      "Pin hole": 0.9999
+    }
+  },
+  "tolerance": {
+    "map50": 0.01,
+    "map50_95": 0.015,
+    "f1": 0.01,
+    "recall": 0.01,
+    "per_class_ap50": 0.03
+  },
+  "recorded": "2026-11-28T14:05:40Z"
+}

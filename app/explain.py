@@ -12,19 +12,14 @@ confident defect does not wash out the others. Only the small box head runs
 with gradients, so explaining adds little to the detection time.
 """
 
-import base64
-import io
-
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
+
+from app import saliency
 
 METHOD = ("LayerCAM: gradient of each detection's class log-probability with respect to the "
           "FPN feature maps, through the box head")
-
-# Colormap stops (position, R, G, B): dark blue -> cyan -> yellow -> red.
-_STOPS = np.array([[0.0, 30, 60, 200], [0.35, 0, 200, 230], [0.65, 250, 220, 40], [1.0, 230, 40, 40]])
 
 
 def detect_and_explain(model, tensor, keep):
@@ -104,31 +99,6 @@ def _normalise_per_box(raw, boxes, margin=0.3):
     return heat.numpy().astype(np.float32)
 
 
-def _colorize(heat):
-    """heat in [0, 1] (H, W) -> RGBA uint8 whose opacity follows the intensity."""
-    rgb = np.stack([np.interp(heat, _STOPS[:, 0], _STOPS[:, c]) for c in (1, 2, 3)], axis=-1)
-    alpha = np.clip((heat - 0.1) / 0.9, 0, 1) ** 0.7 * 215
-    return np.concatenate([rgb, alpha[..., None]], axis=-1).astype(np.uint8)
-
-
-def _png_data_url(rgba):
-    buffer = io.BytesIO()
-    Image.fromarray(rgba, "RGBA").save(buffer, format="PNG", optimize=True)
-    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-
-
 def describe(heat, detections):
     """Package the heat map for the API: an overlay PNG and, per detection, where the model looked."""
-    height, width = heat.shape
-    for item in detections:
-        x1, y1, x2, y2 = (int(round(v)) for v in item["box"])
-        x1, y1 = min(max(0, x1), width - 1), min(max(0, y1), height - 1)
-        x2, y2 = min(width, max(x2, x1 + 1)), min(height, max(y2, y1 + 1))
-        region = heat[y1:y2, x1:x2]
-        peak_y, peak_x = np.unravel_index(int(region.argmax()), region.shape)
-        item["saliency"] = {
-            # Share of the box the model relied on (heat at least half of its peak), 0-100.
-            "evidence_area": round(float((region >= 0.5).mean()) * 100),
-            "peak": [x1 + int(peak_x), y1 + int(peak_y)],
-        }
-    return {"method": METHOD, "overlay_png": _png_data_url(_colorize(heat)), "width": width, "height": height}
+    return saliency.describe(heat, detections, METHOD)

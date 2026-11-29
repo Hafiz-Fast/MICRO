@@ -1,5 +1,8 @@
-# Run the whole MICRO application (API + web UI) with one command:
-#   docker compose up --build -d      -> http://localhost:8000   (API docs: /docs)
+# The whole MICRO application with live observability, one command:
+#   docker compose up --build -d
+#     app         http://localhost:8000          (UI; API docs at /docs; metrics at /metrics)
+#     grafana     http://localhost:3000          (dashboard "MICRO · Live observability")
+#     prometheus  http://localhost:9090          (raw metrics, alert rules at /alerts)
 #   docker compose logs -f app
 #   docker compose down
 # Settings come from .env (copy .env.example). The same file works on an AWS EC2 host.
@@ -23,5 +26,59 @@ services:
     volumes:
       # Keeps a model downloaded from DagsHub across restarts (only used when no weights are baked in).
       - model-cache:/app/models/serving-cache
+      # The served model and drift reference come from the host, so retraining.pipeline can promote
+      # or roll back a model and hot-reload it (POST /api/admin/reload-model) without a rebuild.
+      - ./models/serving:/app/models/serving:ro
+      - ./monitoring/reference_profile.json:/app/monitoring/reference_profile.json:ro
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: micro-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      - app
+    restart: unless-stopped
+    mem_limit: 512m
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    container_name: micro-grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Anyone with the link can view the dashboards (read-only); editing needs the admin login.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/micro-observability.json
+      GF_USERS_DEFAULT_THEME: dark
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # Supabase data source (the Vercel deployment's metrics); see monitoring/store.py.
+      GRAFANA_PG_HOST: ${GRAFANA_PG_HOST:-}
+      GRAFANA_PG_DATABASE: ${GRAFANA_PG_DATABASE:-postgres}
+      GRAFANA_PG_USER: ${GRAFANA_PG_USER:-}
+      GRAFANA_PG_PASSWORD: ${GRAFANA_PG_PASSWORD:-}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    mem_limit: 512m
+
 volumes:
   model-cache:
+  prometheus-data:
+  grafana-data:

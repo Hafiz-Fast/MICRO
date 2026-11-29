@@ -96,13 +96,19 @@ def resolve_weights(spec, weights=None):
 
 @torch.inference_mode()
 def evaluate(detector, samples, progress_every=10):
-    model = detector.model
+    """Works with the PyTorch Detector and with app.onnx_inference.OnnxDetector (it has raw_predict)."""
+    onnx = hasattr(detector, "raw_predict")
+    model = None if onnx else detector.model
     predictions, targets, seconds = [], [], []
     for index, (image_path, label_path) in enumerate(samples, 1):
         with Image.open(image_path) as source:
-            tensor = to_tensor(enhance_image(source.convert("RGB"))).to(detector.device)
+            image = enhance_image(source.convert("RGB"))
         started = time.perf_counter()
-        output = model([tensor])[0]
+        if onnx:
+            raw = detector.raw_predict(image)
+            output = {key: torch.from_numpy(raw[key]) for key in ("boxes", "scores", "labels")}
+        else:
+            output = model([to_tensor(image).to(detector.device)])[0]
         seconds.append(time.perf_counter() - started)
         predictions.append({key: value.cpu() for key, value in output.items()})
         targets.append(load_target(label_path))
@@ -162,7 +168,7 @@ def markdown(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=DEFAULT_DATA_ROOT)
-    parser.add_argument("--weights", help="exported detector (.pt) to gate instead of downloading the deploy version")
+    parser.add_argument("--weights", help="exported detector (.pt or .onnx) to gate instead of downloading the deploy version")
     parser.add_argument("--update-benchmark", action="store_true",
                         help="store this model's scores as the production benchmark")
     parser.add_argument("--report", type=Path, default=PROJECT_ROOT / "outputs/eval_gate/report.json")
@@ -181,7 +187,13 @@ def main(argv=None):
     if benchmark and not args.update_benchmark and benchmark["test_set"]["sha256"] != test_set["sha256"]:
         report["reasons"].append("the fixed test set changed, so results are not comparable with the benchmark")
 
-    detector = Detector(resolve_weights(spec, args.weights), device="cpu")
+    weights = resolve_weights(spec, args.weights)
+    if weights.suffix == ".onnx":
+        from app.onnx_inference import OnnxDetector
+
+        detector = OnnxDetector(weights)
+    else:
+        detector = Detector(weights, device="cpu")
     source = detector.meta.get("source", {})
     if str(source.get("version")) != str(spec["version"]) or source.get("registered_model") != spec["registered_model"]:
         report["reasons"].append(f"weights are {source.get('registered_model')} v{source.get('version')}, "
