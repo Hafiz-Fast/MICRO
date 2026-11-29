@@ -96,7 +96,7 @@ class DriftTests(unittest.TestCase):
         }
 
     def feed(self, monitor, center, classes=("Open", "Short"), n=200):
-        # A full 200-request window, as in production (PSI sampling noise is ~0.05 at this size).
+        # Fills the window (200 requests; a default monitor keeps the latest drift.WINDOW of them).
         rng = random.Random(1)
         for _ in range(n):
             value = rng.gauss(center, 0.05)
@@ -113,12 +113,13 @@ class DriftTests(unittest.TestCase):
         self.assertEqual(monitor.scores(), {})
 
     def test_same_distribution_is_stable_and_shift_is_drift(self):
-        stable = drift.DriftMonitor(self.reference)
+        # PSI statistics on a large window (production uses DRIFT_WINDOW=20 with thresholds calibrated for it).
+        stable = drift.DriftMonitor(self.reference, window=200)
         self.feed(stable, 0.6)
         self.assertLess(stable.scores()[("input", "brightness")], 0.1)
         self.assertLess(stable.scores()[("prediction", "class_mix")], 0.1)
 
-        shifted = drift.DriftMonitor(self.reference)
+        shifted = drift.DriftMonitor(self.reference, window=200)
         self.feed(shifted, 0.3, classes=("Open",))
         scores = shifted.scores()
         self.assertGreater(scores[("input", "brightness")], drift.PSI_DRIFT)
@@ -179,7 +180,7 @@ class DriftTests(unittest.TestCase):
             metrics.update_drift()
         self.assertEqual(sample("micro_drift_detected", kind="input", feature="brightness"), 1.0)
         self.assertEqual(sample("micro_drift_threshold", kind="input", feature="brightness"), drift.PSI_DRIFT)
-        self.assertEqual(sample("micro_drift_window_size"), 200)
+        self.assertEqual(sample("micro_drift_window_size"), drift.WINDOW)
 
 
 if __name__ == "__main__":

@@ -18,12 +18,13 @@ from preprocessing.dataset import CLASS_NAMES, enhance_image
 MAX_IMAGE_PIXELS = 4096 * 4096
 
 
-class DetectorUnavailable(RuntimeError):
-    pass
+from app.onnx_inference import DetectorUnavailable  # noqa: E402  (one exception type for both backends)
 
 
 class Detector:
     """Thread-safe wrapper; the weights load lazily on first use."""
+
+    backend = "torch"
 
     def __init__(self, weights_path=None, device=None):
         self.weights_path = Path(weights_path or os.environ.get("DETECTOR_WEIGHTS", DEFAULT_WEIGHTS_PATH))
@@ -57,6 +58,16 @@ class Detector:
             model = build_detector(pretrained=False, image_size=payload["image_size"], arch=payload["arch"])
             model.load_state_dict(payload["model"])
             self._model = model.to(self.device).eval()
+            self._meta = {key: value for key, value in payload.items() if key != "model"}
+
+    def reload(self):
+        """Load the weights file again (after a promotion or rollback); the old model serves until then."""
+        payload = torch.load(self.weights_path, map_location="cpu", weights_only=True)
+        model = build_detector(pretrained=False, image_size=payload["image_size"], arch=payload["arch"])
+        model.load_state_dict(payload["model"])
+        model = model.to(self.device).eval()
+        with self._lock:
+            self._model = model
             self._meta = {key: value for key, value in payload.items() if key != "model"}
 
     @property

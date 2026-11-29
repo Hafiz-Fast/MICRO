@@ -6,19 +6,8 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision.transforms.functional import to_pil_image, to_tensor
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DATA_ROOT = PROJECT_ROOT / "data/raw/DeepPCB/PCBData"
-CLASS_NAMES = {
-    1: "Open", 2: "Short", 3: "Mousebite",
-    4: "Spur", 5: "Copper", 6: "Pin hole",
-}
-# I tried to use the original image but the visualization was too dark, so I applied a contrast enhancement to make the defects more visible.
-def enhance_image(image):
-    # better visualization without changing the orgianal image
-    image = ImageEnhance.Contrast(image).enhance(1.25)
-    image = ImageEnhance.Sharpness(image).enhance(1.4)
-    image = image.filter(ImageFilter.UnsharpMask(radius=1, percent=80, threshold=3))
-    return image
+# Constants and enhance_image live in a torch-free module so the ONNX serving path can use them.
+from preprocessing.imaging import CLASS_NAMES, DEFAULT_DATA_ROOT, PROJECT_ROOT, enhance_image  # noqa: F401
 
 class DeepPCBDataset(Dataset):
     def __init__(self, root=DEFAULT_DATA_ROOT, split="trainval"):

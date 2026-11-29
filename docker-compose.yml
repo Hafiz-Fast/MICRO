@@ -26,6 +26,10 @@ services:
     volumes:
       # Keeps a model downloaded from DagsHub across restarts (only used when no weights are baked in).
       - model-cache:/app/models/serving-cache
+      # The served model and drift reference come from the host, so retraining.pipeline can promote
+      # or roll back a model and hot-reload it (POST /api/admin/reload-model) without a rebuild.
+      - ./models/serving:/app/models/serving:ro
+      - ./monitoring/reference_profile.json:/app/monitoring/reference_profile.json:ro
 
   prometheus:
     image: prom/prometheus:v3.5.0
@@ -60,6 +64,11 @@ services:
       GF_USERS_DEFAULT_THEME: dark
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # Supabase data source (the Vercel deployment's metrics); see monitoring/store.py.
+      GRAFANA_PG_HOST: ${GRAFANA_PG_HOST:-}
+      GRAFANA_PG_DATABASE: ${GRAFANA_PG_DATABASE:-postgres}
+      GRAFANA_PG_USER: ${GRAFANA_PG_USER:-}
+      GRAFANA_PG_PASSWORD: ${GRAFANA_PG_PASSWORD:-}
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro

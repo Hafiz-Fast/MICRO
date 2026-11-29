@@ -69,3 +69,10 @@ mlflow.db
 .env
 .env.*
 !.env.example
+
+# New labelled batches built by retraining.pipeline (regenerable from DeepPCB)
+/data/incoming/
+
+# Vercel deployment folder (python -m deploy.vercel.build) and exported ONNX models
+/.vercel-build/
+*.onnx

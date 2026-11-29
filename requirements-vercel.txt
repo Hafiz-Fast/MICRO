@@ -1,0 +1,10 @@
+# Vercel deployment: deploy/vercel/build.py writes these into the build's pyproject.toml.
+# No PyTorch: the detector runs as ONNX on onnxruntime (app/onnx_inference.py).
+numpy>=2.0,<3
+Pillow>=10.0.0
+opencv-python-headless>=4.8.0
+onnxruntime>=1.20
+fastapi>=0.110.0
+python-multipart>=0.0.6
+prometheus-client>=0.20.0
+psycopg[binary]>=3.2

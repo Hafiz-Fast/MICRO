@@ -7,6 +7,7 @@
 Drift modes change the photos the way real-world inputs differ from DeepPCB scans:
   dark     under-exposed photo           blur    out-of-focus camera
   invert   negative / light-on-dark      phone   rotated, rescaled, noisy phone shot
+  camera   blur and/or sensor noise (the drift retraining.pipeline fixes)
 Only the standard library is used, so it runs anywhere Python and Pillow are installed.
 """
 
@@ -51,6 +52,10 @@ def distort(image, mode, rng):
         return image.filter(ImageFilter.GaussianBlur(3))
     if mode == "invert":
         return ImageOps.invert(image)
+    if mode == "camera":
+        from retraining.corruptions import camera
+
+        return camera(image, rng)
     if mode == "phone":
         image = image.rotate(rng.uniform(-12, 12), expand=True, fillcolor=(90, 110, 90))
         image = image.resize((int(image.width * 1.6), int(image.height * 1.2)))
@@ -75,7 +80,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--url", default="http://localhost:8000")
     parser.add_argument("--requests", type=int, default=30)
-    parser.add_argument("--drift", choices=["none", "dark", "blur", "invert", "phone"], default="none")
+    parser.add_argument("--drift", choices=["none", "dark", "blur", "invert", "phone", "camera"], default="none")
     parser.add_argument("--endpoint", choices=["detect", "analyze"], default="detect",
                         help="detect is faster; analyze runs all four modules like the UI")
     parser.add_argument("--bad", type=int, default=0, help="also send this many invalid uploads (4xx errors)")

@@ -25,8 +25,8 @@ from preprocessing.dataset import CLASS_NAMES, DEFAULT_DATA_ROOT
 SPLITS = ("trainval", "test")
 # Defects per image: 0-1, 2-3, 4-5, 6-8, 9-11, 12+ (coarse bins keep PSI stable on small windows).
 DEFECT_EDGES = [1.5, 3.5, 5.5, 8.5, 11.5]
-BOOTSTRAP_WINDOWS = 2000
-QUANTILE = 99
+BOOTSTRAP_WINDOWS = 5000
+QUANTILE = 99.9
 
 
 def load_boards(root, splits=SPLITS):
@@ -64,10 +64,10 @@ def calibrate(boards, profile, window=MIN_WINDOW, repeats=BOOTSTRAP_WINDOWS, see
         for name in INPUT_FEATURES:
             ref = profile["input"][name]
             samples.setdefault(f"input.{name}", []).append(
-                psi(histogram([f[name] for f, _ in picked], ref["edges"]), ref["shares"]))
+                psi(histogram([f[name] for f, _ in picked], ref["edges"], prior=ref["shares"]), ref["shares"]))
         ref = profile["prediction"]["defects_per_image"]
         samples.setdefault("prediction.defects_per_image", []).append(
-            psi(histogram([len(labels) for _, labels in picked], ref["edges"]), ref["shares"]))
+            psi(histogram([len(labels) for _, labels in picked], ref["edges"], prior=ref["shares"]), ref["shares"]))
         classes = [name for _, labels in picked for name in labels]
         samples.setdefault("prediction.class_mix", []).append(
             psi(mix(classes, names), list(profile["prediction"]["class_mix"].values())))
@@ -75,8 +75,13 @@ def calibrate(boards, profile, window=MIN_WINDOW, repeats=BOOTSTRAP_WINDOWS, see
             for key, values in samples.items()}
 
 
-def build(root=DEFAULT_DATA_ROOT, splits=SPLITS):
+def build(root=DEFAULT_DATA_ROOT, splits=SPLITS, extra=()):
+    """`extra`: directories of newly accepted photos (DeepPCB layout with trainval.txt), e.g. the batch a
+    promoted model was retrained on. Each becomes its own calibration group."""
     by_split = load_boards(root, splits)
+    for directory in extra:
+        by_split[f"incoming/{Path(directory).parent.name}"] = load_boards(directory, ("trainval",))["trainval"]
+        splits = (*splits, f"incoming/{Path(directory).parent.name}")
     boards = [board for group in by_split.values() for board in group]
     profile = {"source": f"DeepPCB {'+'.join(splits)} ({len(boards)} boards)",
                "built": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
