@@ -1,5 +1,6 @@
 """Tests for PyTorch-free serving: ONNX detector, Eigen-CAM saliency and the Postgres metrics store."""
 
+import importlib.util
 import io
 import os
 import unittest
@@ -14,6 +15,7 @@ from monitoring.drift import DriftMonitor
 from monitoring.store import MetricsStore
 
 ONNX_MODEL = Path(os.environ.get("DETECTOR_ONNX", DEFAULT_ONNX_PATH))
+HAS_ONNXRUNTIME = importlib.util.find_spec("onnxruntime") is not None
 
 
 class SaliencyTests(unittest.TestCase):
@@ -63,7 +65,8 @@ class MetricsStoreTests(unittest.TestCase):
         self.assertEqual(list(monitor.defect_counts), [2] * 10)
 
 
-@unittest.skipUnless(ONNX_MODEL.is_file(), "no exported ONNX model (python -m app.export_onnx)")
+@unittest.skipUnless(ONNX_MODEL.is_file() and HAS_ONNXRUNTIME,
+                     "needs onnxruntime and an exported ONNX model (python -m app.export_onnx)")
 class OnnxDetectorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

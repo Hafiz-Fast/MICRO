@@ -70,9 +70,9 @@ class OnnxDetector:
         return cached
 
     def _open(self):
+        path = self._resolve()  # first, so a missing model is DetectorUnavailable even without onnxruntime
         import onnxruntime as ort
 
-        path = self._resolve()
         options = ort.SessionOptions()
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
