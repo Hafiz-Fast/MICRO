@@ -1,0 +1,34 @@
+# Prometheus for MICRO: scrapes the app's /metrics and evaluates the alert rules.
+#   micro-app     the Docker deployment (docker compose up), counters kept in the app process
+#   micro-vercel  the Vercel deployment. Serverless instances keep no state, so its /metrics reports
+#                 aggregates from the Supabase metrics database (micro_db_*) and drift over the
+#                 latest stored requests of all instances (monitoring/store.py).
+# Run only Prometheus + Grafana against Vercel:  docker compose up -d --no-deps prometheus grafana
+global:
+  scrape_interval: 10s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: micro-app
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:8000"]
+        labels:
+          service: micro
+          deployment: docker
+  - job_name: micro-vercel
+    scheme: https
+    metrics_path: /metrics
+    scrape_interval: 30s
+    scrape_timeout: 25s   # first scrape after idle hits a cold start
+    static_configs:
+      - targets: ["micro-pcb.vercel.app"]
+        labels:
+          service: micro
+          deployment: vercel
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

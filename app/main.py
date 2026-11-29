@@ -11,9 +11,14 @@ Module 4  POST /api/designs/{id}/ranking         supplier cost/performance ranki
 
 Design "default" is the board in data/inputs; POST /api/designs uploads another
 BOM + netlist pair and returns its id. The UI is served from app/static at "/".
+
+Detector backend (DETECTOR_BACKEND): "torch" (app/inference.py, LayerCAM) when PyTorch is installed,
+otherwise "onnx" (app/onnx_inference.py, Eigen-CAM), which is what the Vercel deployment uses.
 """
 
 import hashlib
+import hmac
+import importlib.util
 import os
 import re
 import shutil
@@ -24,21 +29,25 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.inference import Detector, DetectorUnavailable
+from app.onnx_inference import DetectorUnavailable
 from app.report import analyze_board
+from monitoring.drift import MIN_WINDOW as MIN_DRIFT_WINDOW
+from monitoring.metrics import (drift_monitor, metrics_middleware, metrics_response, record_prediction,
+                                sync_drift_window)
+from monitoring.store import store as metrics_store
 from components.circuit_map import (
     DEFAULT_BOM_PATH,
     DEFAULT_NETLIST_PATH,
     build_circuit_map,
     derive_component_operating_point,
 )
-from preprocessing.dataset import DEFAULT_DATA_ROOT, PROJECT_ROOT
+from preprocessing.imaging import DEFAULT_DATA_ROOT, PROJECT_ROOT
 from ranking.cost_performance import rank_eligible_candidates
 from recommendations.recommender import recommend_replacements
 
@@ -49,7 +58,16 @@ MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_DESIGN_FILE_BYTES = 2 * 1024 * 1024
 DESIGN_ID = re.compile(r"^(default|[0-9a-f]{16})$")
 
-detector = Detector()
+DETECTOR_BACKEND = os.environ.get("DETECTOR_BACKEND") or (
+    "torch" if importlib.util.find_spec("torch") else "onnx")
+if DETECTOR_BACKEND == "onnx":
+    from app.onnx_inference import OnnxDetector
+
+    detector = OnnxDetector()
+else:
+    from app.inference import Detector
+
+    detector = Detector()
 
 
 @asynccontextmanager
@@ -62,7 +80,7 @@ async def lifespan(_app):
 
 def _prepare_detector():
     version = os.environ.get("DETECTOR_MODEL_VERSION")
-    if not detector.available and version and os.environ.get("MLFLOW_TRACKING_URI"):
+    if DETECTOR_BACKEND == "torch" and not detector.available and version and os.environ.get("MLFLOW_TRACKING_URI"):
         from app.export_model import DEFAULT_MODEL_NAME, export
 
         try:
@@ -80,6 +98,7 @@ app = FastAPI(
     description=__doc__,
     lifespan=lifespan,
 )
+app.middleware("http")(metrics_middleware)
 
 
 # ---------------------------------------------------------------- helpers
@@ -131,7 +150,46 @@ async def _read_limited(upload, limit, label):
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "detector_weights_present": detector.available}
+    return {"status": "ok", "detector_weights_present": detector.available, "backend": DETECTOR_BACKEND}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    """Prometheus scrape endpoint (latency, errors, model behaviour, drift)."""
+    return metrics_response(detector)
+
+
+@app.get("/api/monitoring/drift")
+def drift():
+    """Input and prediction drift of the recent requests against the training-data reference."""
+    sync_drift_window()  # serverless: the window comes from the metrics database
+    return {"window_size": drift_monitor.window_size(), "min_window": MIN_DRIFT_WINDOW,
+            "reference": (drift_monitor.reference or {}).get("source"),
+            "features": drift_monitor.describe(drift_monitor.scores()),
+            "source": "database" if metrics_store.enabled else "this process"}
+
+
+@app.post("/api/admin/reload-model", include_in_schema=False)
+async def reload_model(x_admin_token: Optional[str] = Header(None)):
+    """Hot-swap to the weights and drift reference on disk (used by retraining.pipeline on promotion/rollback).
+
+    Disabled unless MODEL_ADMIN_TOKEN is set; the caller must send it as X-Admin-Token.
+    """
+    expected = os.environ.get("MODEL_ADMIN_TOKEN")
+    if not expected:
+        raise HTTPException(403, "Model reload is disabled (MODEL_ADMIN_TOKEN is not set)")
+    if not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
+        raise HTTPException(401, "Wrong admin token")
+    try:
+        await run_in_threadpool(detector.reload)
+    except FileNotFoundError as error:
+        raise HTTPException(503, f"No weights at {detector.weights_path}") from error
+    if drift_monitor.reference is not None:
+        await run_in_threadpool(drift_monitor.reload_reference)
+    source = detector.info().get("source", {})
+    return {"model": {"registered_model": source.get("registered_model"), "version": source.get("version"),
+                      "run_id": source.get("run_id")},
+            "drift_reference": (drift_monitor.reference or {}).get("source")}
 
 
 @app.get("/api/model")
@@ -157,11 +215,15 @@ async def analyze(image: Optional[UploadFile] = File(None), sample_index: Option
     else:
         raise HTTPException(422, "Send a board photo or pick an example")
     try:
-        return await run_in_threadpool(analyze_board, data, filename, detector, explain=explain)
+        report = await run_in_threadpool(analyze_board, data, filename, detector, explain=explain)
     except DetectorUnavailable as error:
         raise HTTPException(503, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    technical = report["technical"]
+    await run_in_threadpool(record_prediction, "analyze", data, technical["raw_detections"],
+                            technical["inference_ms"], detector)
+    return report
 
 
 # ---------------------------------------------------------------- Module 1
@@ -178,6 +240,8 @@ async def detect(image: UploadFile = File(...),
         raise HTTPException(503, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    await run_in_threadpool(record_prediction, "detect", data, result["detections"], result["inference_ms"],
+                            detector)
     result["filename"] = image.filename
     return result
 
@@ -224,7 +288,7 @@ def sample_image(index: int):
 
 @app.get("/api/samples/{index}/ground-truth")
 def sample_ground_truth(index: int):
-    from preprocessing.dataset import CLASS_NAMES
+    from preprocessing.imaging import CLASS_NAMES
 
     image, label = _sample(index)
     boxes = []
